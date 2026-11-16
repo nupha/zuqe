@@ -11,6 +11,7 @@ enum PayloadKey {
     String,
     Bool,
     Value,
+    Error,
     #[cfg(feature = "builtin_date")]
     Datetime,
     NativeFunc,
@@ -80,6 +81,7 @@ impl PayloadKey {
             PayloadKey::String => "string",
             PayloadKey::Bool => "bool",
             PayloadKey::Value => "value",
+            PayloadKey::Error => "error",
             #[cfg(feature = "builtin_date")]
             PayloadKey::Datetime => "datetime",
             PayloadKey::NativeFunc => "native_func",
@@ -150,6 +152,7 @@ impl PayloadKey {
             PayloadKey::Bool => Some("bool"),
             PayloadKey::String => Some("crate::string::StringRef"),
             PayloadKey::Value => Some("crate::value::JSValue"),
+            PayloadKey::Error => Some("crate::builtins::error::ErrorPayload"),
             PayloadKey::NativeFunc => Some("Box<crate::function::NFuncPayload>"),
             PayloadKey::BcFunction => Some("Box<crate::function::BFuncPayload>"),
             PayloadKey::BoundFunction => Some("Box<crate::function::BoundFunctionPayload>"),
@@ -298,7 +301,7 @@ const BUILTIN_CLASS_DEF_LIST: &[BuiltinClassInfo] = &[
     BuiltinClassInfo::new(
         "ERROR",
         "crate::builtins::error::CLASS_DEF_ERROR",
-        PayloadKey::None,
+        PayloadKey::Error,
     ),
     BuiltinClassInfo::new(
         "NUMBER",

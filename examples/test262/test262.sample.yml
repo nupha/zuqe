@@ -263,5 +263,4 @@ exclude_features:
     "import-defer",
     "export-defer",
     "import-bytes",
-    "error-stack-accessor",
   ]

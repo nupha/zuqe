@@ -179,9 +179,10 @@ impl<'c> ScopedContext<'c> {
         add_backtrace: bool,
     ) -> Option<Object> {
         let proto = self.error_protos[kind as usize].as_object();
-        if let Ok(mut err_obj) =
-            self.create_instance_with_proto(proto, PayloadPtr::none(JS_CLASS_ERROR))
-        {
+        if let Ok(mut err_obj) = self.create_instance_with_proto(
+            proto,
+            PayloadPtr::new(JS_CLASS_ERROR, crate::builtins::error::ErrorPayload::new()),
+        ) {
             let s = self.create_string_from_utf8(message.as_bytes().to_vec());
             let _ = err_obj.define_property_value(
                 self,
@@ -332,8 +333,8 @@ impl<'c> ScopedContext<'c> {
         // the frame state is not clean. Walking the deep virtual stack for a
         // backtrace would read freed/garbage frame data and produce bogus
         // "invalid opcode" panics. The error message already states the cause,
-        // so we mark the error with a `stack` property (empty) to stop any
-        // later backtrace pass (is_backtrace_needed) from re-walking the frames.
+        // so mark the internal stack (empty) to stop any later backtrace pass
+        // (is_backtrace_needed) from re-walking the frames.
         if let Some(mut err_obj) = self.create_error_object(
             ErrorKind::Internal,
             "maximum call stack size exceeded",
@@ -342,12 +343,9 @@ impl<'c> ScopedContext<'c> {
             let stack_val = Atom::CONST_empty_string
                 .force_string(self)
                 .map_or(JSValue::UNDEFINED, JSValue::make_string);
-            let _ = err_obj.define_property_value(
-                self,
-                Atom::CONST_stack,
-                stack_val,
-                JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE,
-            );
+            if let Some(p) = err_obj.payload_error_mut() {
+                p.stack = stack_val;
+            }
             self.throw_value(err_obj.into())
         } else {
             self.rt_mut().set_exception(Exception::OutOfMemory);
@@ -536,7 +534,7 @@ impl<'c> ScopedContext<'c> {
         Ok(out)
     }
 
-    /// build traceback, set it as property of `error_obj`.
+    /// build traceback, store it in the Error object's internal slot.
     /// if filename/line number is provided, they are defined as property of `error_obj` too.
     #[inline(never)]
     #[cold]
@@ -555,12 +553,12 @@ impl<'c> ScopedContext<'c> {
             JSValue::NULL
         };
 
-        let _ = target.define_property_value(
-            self,
-            Atom::CONST_stack,
-            traceback,
-            JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE,
-        );
+        if let Some(mut obj) = target.as_object()
+            && obj.class_id() == JS_CLASS_ERROR
+            && let Some(p) = obj.payload_error_mut()
+        {
+            p.stack = traceback;
+        }
     }
 
     /// Build the current call stack as a string without allocating an `Error`
@@ -633,7 +631,7 @@ pub(crate) fn is_backtrace_needed(obj: JSValue) -> bool {
         if p.class_id() != JS_CLASS_ERROR {
             false
         } else {
-            !p.has_shape_property(Atom::CONST_stack)
+            p.payload_error().is_none_or(|e| e.stack.is_undefined())
         }
     } else {
         false

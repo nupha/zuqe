@@ -3,6 +3,8 @@
 
 use std::{borrow::Cow, ops::Deref};
 
+use gc_lite::GcTrace;
+
 use crate::{
     ClassCtorDef, FieldDef, JS_CLASS_ERROR,
     atom::Atom,
@@ -13,6 +15,22 @@ use crate::{
     object::{JS_PROP_CONFIGURABLE, JS_PROP_WRITABLE, Object, PayloadPtr},
     value::JSValue,
 };
+
+/// Internal slot storage for Error objects ([[ErrorData]] / stack trace).
+#[derive(Debug, Clone, Copy, Default, GcTrace)]
+pub struct ErrorPayload {
+    /// Implementation-defined stack trace string, or UNDEFINED if none.
+    pub stack: JSValue,
+}
+
+impl ErrorPayload {
+    #[inline]
+    pub const fn new() -> Self {
+        Self {
+            stack: JSValue::UNDEFINED,
+        }
+    }
+}
 
 pub(crate) fn js_error_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let magic = cc.magic();
@@ -40,7 +58,7 @@ pub(crate) fn js_error_constructor(ctx: &mut ScopedContext, cc: CallContext) -> 
     let mut obj = ctx
         .create_instance_with_proto(
             Object::try_from(proto).ok(),
-            PayloadPtr::none(JS_CLASS_ERROR),
+            PayloadPtr::new(JS_CLASS_ERROR, ErrorPayload::new()),
         )
         .map_err(|_| -1)?;
 
@@ -95,8 +113,10 @@ pub(crate) fn js_error_constructor(ctx: &mut ScopedContext, cc: CallContext) -> 
 pub(crate) fn js_aggregate_error_constructor(ctx: &mut ScopedContext, errors: JSValue) -> JSValue {
     let err_proto = ctx.error_protos[ErrorKind::Aggregate as usize].as_object();
 
-    if let Ok(mut obj) = ctx.create_instance_with_proto(err_proto, PayloadPtr::none(JS_CLASS_ERROR))
-    {
+    if let Ok(mut obj) = ctx.create_instance_with_proto(
+        err_proto,
+        PayloadPtr::new(JS_CLASS_ERROR, ErrorPayload::new()),
+    ) {
         obj.define_property_value(
             ctx,
             Atom::CONST_errors,
@@ -149,12 +169,77 @@ pub fn js_error_isError(_: &mut ScopedContext, cc: CallContext) -> JSResult {
     Ok(JSValue::from(val.is_error()))
 }
 
+fn js_error_stack_getter(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
+    let this = cc.this();
+    if !this.is_object() {
+        return Err(ctx.throw_type_error("not an object"));
+    }
+    let Some(obj) = this.as_object() else {
+        return Err(ctx.throw_type_error("not an object"));
+    };
+    if obj.class_id() != JS_CLASS_ERROR {
+        return Ok(JSValue::UNDEFINED);
+    }
+    Ok(obj.payload_error().map_or(JSValue::UNDEFINED, |p| p.stack))
+}
+
+fn js_error_stack_setter(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
+    let this = cc.this();
+    if !this.is_object() {
+        return Err(ctx.throw_type_error("not an object"));
+    }
+    let v = cc.arg(0);
+    if !v.is_string() {
+        return Err(ctx.throw_type_error("stack must be a string"));
+    }
+
+    let mut obj = this.as_object().unwrap();
+    // SetterThatIgnoresPrototypeProperties(this, %Error.prototype%, "stack", v)
+    if let Some(desc) = obj.get_own_property(ctx, Atom::CONST_stack)? {
+        if desc.flags & crate::object::JS_PROP_GETSET == 0 {
+            // data property: Set(this, "stack", v, true)
+            if desc.flags & JS_PROP_WRITABLE == 0 {
+                return Err(ctx.throw_type_error("'stack' is read-only"));
+            }
+            obj.define_property_value(
+                ctx,
+                Atom::CONST_stack,
+                v,
+                crate::object::JS_PROP_THROW | (desc.flags & crate::object::JS_PROP_C_W_E),
+            )?;
+        } else {
+            // accessor: invoke setter if present, else TypeError
+            if desc.setter.is_undefined() {
+                return Err(ctx.throw_type_error("Cannot set property stack which has only a getter"));
+            }
+            desc.setter.call(ctx, this, &[v])?;
+        }
+    } else {
+        // create own data property: writable, enumerable, configurable
+        obj.define_property_value(
+            ctx,
+            Atom::CONST_stack,
+            v,
+            crate::object::JS_PROP_THROW
+                | crate::object::JS_PROP_C_W_E,
+        )?;
+    }
+
+    Ok(JSValue::UNDEFINED)
+}
+
 const js_error_funcs: &[FieldDef] = &[FieldDef::FUNC("isError", 1, js_error_isError, 0)];
 
 pub(crate) const js_error_proto_funcs: &[FieldDef] = &[
     FieldDef::FUNC("toString", 0, js_error_toString, 0),
     FieldDef::STR("name", "Error", JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE),
     FieldDef::STR("message", "", JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE),
+    FieldDef::GETSET(
+        "stack",
+        Some(js_error_stack_getter),
+        Some(js_error_stack_setter),
+        0,
+    ),
 ];
 
 crate::def_native_object!(
@@ -162,7 +247,7 @@ crate::def_native_object!(
     "Error",
     CLASS_DEF_ERROR,
     class_id: (JS_CLASS_ERROR, Atom::CONST_Error),
-    (),
+    ErrorPayload,
     js_error_proto_funcs,
     Some(
         ClassCtorDef::new(js_error_constructor, 1, true)
