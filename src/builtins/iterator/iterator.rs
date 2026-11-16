@@ -12,7 +12,7 @@ use crate::{
     function::{CallContext, Callback, FieldDef},
     object::{
         JS_GPN_STR_OR_INT_MASK, JS_GPN_SYMBOL_MASK, JS_PROP_C_W_E, JS_PROP_CONFIGURABLE,
-        JS_PROP_ENUMERABLE, JS_PROP_WRITABLE, PayloadPtr,
+        JS_PROP_ENUMERABLE, JS_PROP_WRITABLE, Object, PayloadPtr,
     },
     value::JSValue,
 };
@@ -608,6 +608,133 @@ fn js_iterator_zipKeyed(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
 }
 
 // =========================================================================
+// iterator-chunking: chunks / windows
+// =========================================================================
+
+fn validate_chunk_window_size(
+    ctx: &mut ScopedContext,
+    val: JSValue,
+    close_obj: Option<Object>,
+) -> Result<i64, i32> {
+    let fail = |ctx: &mut ScopedContext, is_type: bool, msg: &str| -> Result<i64, i32> {
+        let e = if is_type {
+            ctx.throw_type_error(msg)
+        } else {
+            ctx.throw_range_error(msg)
+        };
+        if let Some(o) = close_obj {
+            close_with_pending_exception(ctx, o);
+        }
+        Err(e)
+    };
+
+    if !val.is_number() {
+        return fail(ctx, true, "chunk/window size must be a Number");
+    }
+    let n = if let Some(i) = val.as_int() {
+        i as f64
+    } else if let Some(f) = val.as_float() {
+        f
+    } else {
+        return fail(ctx, true, "chunk/window size must be a Number");
+    };
+
+    if n.is_nan() || n.is_infinite() || n.trunc() != n {
+        return fail(ctx, true, "chunk/window size must be an integral Number");
+    }
+    // integral number
+    if n < 1.0 || n > 4_294_967_295.0 {
+        // 2^32 - 1
+        return fail(ctx, false, "chunk/window size must be in range 1..2^32-1");
+    }
+    Ok(n as i64)
+}
+
+fn create_chunk_window_helper(
+    ctx: &mut ScopedContext,
+    iter_obj: Object,
+    next: JSValue,
+    kind: JSIteratorHelperKind,
+    size: i64,
+    mode: u8,
+) -> JSResult {
+    ctx.create_instance(PayloadPtr::new(
+        crate::JS_CLASS_ITERATOR_HELPER,
+        super::IteratorHelperData {
+            obj: iter_obj,
+            next,
+            func: JSValue::UNDEFINED,
+            inner: Cell::new(JSValue::UNDEFINED),
+            inner_next: Cell::new(JSValue::UNDEFINED),
+            has_inner: Cell::new(false),
+            count: Cell::new(size),
+            kind,
+            executing: Cell::new(false),
+            done: Cell::new(false),
+            source_closed: Cell::new(false),
+            buffer: std::cell::RefCell::new(Vec::new()),
+            mode: Cell::new(mode),
+        },
+    ))
+    .map(JSValue::from)
+}
+
+fn js_iterator_proto_chunks(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
+    let this = cc.this();
+    let this_obj = this
+        .as_object()
+        .ok_or_else(|| ctx.throw_type_error_not_an_object())?;
+    let chunk_size_val = cc.arg(0);
+
+    let size = validate_chunk_window_size(ctx, chunk_size_val, Some(this_obj))?;
+    let next = this_obj.get_property(ctx, Atom::CONST_next)?;
+    create_chunk_window_helper(ctx, this_obj, next, JSIteratorHelperKind::Chunks, size, 0)
+}
+
+fn js_iterator_proto_windows(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
+    let this = cc.this();
+    let this_obj = this
+        .as_object()
+        .ok_or_else(|| ctx.throw_type_error_not_an_object())?;
+    let window_size_val = cc.arg(0);
+    let undersized = if cc.length() >= 2 {
+        cc.arg(1)
+    } else {
+        JSValue::UNDEFINED
+    };
+
+    let size = validate_chunk_window_size(ctx, window_size_val, Some(this_obj))?;
+
+    let mode: u8 = if undersized.is_undefined() {
+        0
+    } else if let Some(s) = undersized.as_string(false) {
+        if s.eq_str("only-full") {
+            0
+        } else if s.eq_str("allow-partial") {
+            1
+        } else {
+            let e = ctx.throw_type_error("undersized must be \"only-full\" or \"allow-partial\"");
+            close_with_pending_exception(ctx, this_obj);
+            return Err(e);
+        }
+    } else {
+        let e = ctx.throw_type_error("undersized must be \"only-full\" or \"allow-partial\"");
+        close_with_pending_exception(ctx, this_obj);
+        return Err(e);
+    };
+
+    let next = this_obj.get_property(ctx, Atom::CONST_next)?;
+    create_chunk_window_helper(
+        ctx,
+        this_obj,
+        next,
+        JSIteratorHelperKind::Windows,
+        size,
+        mode,
+    )
+}
+
+// =========================================================================
 // Lazy helper factory
 // =========================================================================
 
@@ -653,19 +780,19 @@ fn js_create_iterator_helper(ctx: &mut ScopedContext, cc: CallContext) -> JSResu
                 Err(ctx.throw_type_error(&format!("{what} argument must be a function")))
             }
         }
+        JSIteratorHelperKind::Chunks | JSIteratorHelperKind::Windows => {
+            unreachable!("chunks/windows use dedicated factory")
+        }
     };
 
-    let (func, count) = match validate_result {
-        Ok(v) => v,
-        Err(_) => {
-            // Validation failed: save exception, close underlying, restore exception
-            let pending_exc = ctx.take_exception();
-            let _ = iterator_return(ctx, this_obj);
-            if pending_exc != crate::error::Exception::No {
-                ctx.throw(pending_exc);
-            }
-            return Err(-1);
+    let Ok((func, count)) = validate_result else {
+        // Validation failed: save exception, close underlying, restore exception
+        let pending_exc = ctx.take_exception();
+        let _ = iterator_return(ctx, this_obj);
+        if pending_exc != crate::error::Exception::No {
+            ctx.throw(pending_exc);
         }
+        return Err(-1);
     };
 
     // Read .next (GetIteratorDirect)
@@ -685,6 +812,8 @@ fn js_create_iterator_helper(ctx: &mut ScopedContext, cc: CallContext) -> JSResu
             executing: Cell::new(false),
             done: Cell::new(false),
             source_closed: Cell::new(false),
+            buffer: std::cell::RefCell::new(Vec::new()),
+            mode: Cell::new(0),
         },
     ))
     .map(JSValue::from)
@@ -831,20 +960,17 @@ fn js_iterator_proto_reduce(ctx: &mut ScopedContext, cc: CallContext) -> JSResul
         if done {
             return Ok(accumulator);
         }
-        let result = func.call(
+
+        let Ok(r) = func.call(
             ctx,
             JSValue::UNDEFINED,
             &[accumulator, value, JSValue::from(index)],
-        );
-        match result {
-            Ok(r) => {
-                accumulator = r;
-            }
-            Err(_) => {
-                close_with_pending_exception(ctx, this_obj);
-                return Err(-1);
-            }
-        }
+        ) else {
+            close_with_pending_exception(ctx, this_obj);
+            return Err(-1);
+        };
+        accumulator = r;
+
         index += 1;
     }
 }
@@ -866,6 +992,136 @@ fn js_iterator_proto_toArray(ctx: &mut ScopedContext, cc: CallContext) -> JSResu
         }
         arr.define_property_value_i64(ctx, i as i64, value, JS_PROP_C_W_E)?;
         i += 1;
+    }
+}
+
+// =========================================================================
+// includes (iterator-includes proposal)
+// =========================================================================
+
+#[inline]
+fn js_same_value_zero(a: JSValue, b: JSValue) -> bool {
+    if a == b {
+        return true;
+    }
+    // NaN == NaN for SameValueZero; PartialEq treats NaN != NaN for float64.
+    match (a.as_number(), b.as_number()) {
+        (Some(x), Some(y)) => {
+            let xf = match x {
+                crate::number::IntOrFloat::Int64(i) => i as f64,
+                crate::number::IntOrFloat::Float64(f) => f,
+            };
+            let yf = match y {
+                crate::number::IntOrFloat::Int64(i) => i as f64,
+                crate::number::IntOrFloat::Float64(f) => f,
+            };
+            xf.is_nan() && yf.is_nan()
+        }
+        _ => false,
+    }
+}
+
+fn js_iterator_proto_includes(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
+    let this = cc.this();
+    let this_obj = this
+        .as_object()
+        .ok_or_else(|| ctx.throw_type_error_not_an_object())?;
+
+    let search_element = cc.arg(0);
+    let skipped_elements = if cc.length() >= 2 {
+        cc.arg(1)
+    } else {
+        JSValue::UNDEFINED
+    };
+
+    // Validate skippedElements before reading .next (GetIteratorDirect).
+    let mut to_skip: f64 = 0.0;
+    let mut skip_infinite = false;
+    if !skipped_elements.is_undefined() {
+        // Must be +Infinity, -Infinity, or an integral Number.
+        if !skipped_elements.is_number() {
+            let e = ctx.throw_type_error("skippedElements must be a number");
+            close_with_pending_exception(ctx, this_obj);
+            return Err(e);
+        }
+        let n = if let Some(i) = skipped_elements.as_int() {
+            i as f64
+        } else if let Some(f) = skipped_elements.as_float() {
+            f
+        } else {
+            // Should not happen for is_number()
+            let e = ctx.throw_type_error("skippedElements must be a number");
+            close_with_pending_exception(ctx, this_obj);
+            return Err(e);
+        };
+
+        if n.is_nan() {
+            let e = ctx.throw_type_error("skippedElements must be an integral Number");
+            close_with_pending_exception(ctx, this_obj);
+            return Err(e);
+        } else if n.is_infinite() {
+            if n.is_sign_negative() {
+                let e = ctx.throw_range_error("skippedElements must be non-negative");
+                close_with_pending_exception(ctx, this_obj);
+                return Err(e);
+            }
+            skip_infinite = true;
+        } else {
+            // finite: must be integral
+            if n.trunc() != n {
+                let e = ctx.throw_type_error("skippedElements must be an integral Number");
+                close_with_pending_exception(ctx, this_obj);
+                return Err(e);
+            }
+            if n < 0.0 {
+                // includes -0? -0 is >= -0 in comparison but < 0.0 is false for -0.0 in IEEE?
+                // -0.0 < 0.0 is false, so fine. But test says negative integral throws RangeError.
+                let e = ctx.throw_range_error("skippedElements must be non-negative");
+                close_with_pending_exception(ctx, this_obj);
+                return Err(e);
+            }
+            // finite and > 2^53 - 1 throws RangeError
+            if n > crate::number::MAX_SAFE_INTEGER as f64 {
+                let e = ctx.throw_range_error("skippedElements must be <= 2^53 - 1");
+                close_with_pending_exception(ctx, this_obj);
+                return Err(e);
+            }
+            to_skip = n;
+        }
+    }
+
+    // GetIteratorDirect: read .next
+    let next = this_obj.get_property(ctx, Atom::CONST_next)?;
+
+    // Skip elements
+    if skip_infinite {
+        loop {
+            let (_value, done) = call_iterator_next(ctx, this_obj, next)?;
+            if done {
+                return Ok(JSValue::FALSE);
+            }
+        }
+    } else {
+        let mut remaining = to_skip as i64;
+        while remaining > 0 {
+            let (_value, done) = call_iterator_next(ctx, this_obj, next)?;
+            if done {
+                return Ok(JSValue::FALSE);
+            }
+            remaining -= 1;
+        }
+    }
+
+    // Search
+    loop {
+        let (value, done) = call_iterator_next(ctx, this_obj, next)?;
+        if done {
+            return Ok(JSValue::FALSE);
+        }
+        if js_same_value_zero(value, search_element) {
+            iterator_return(ctx, this_obj)?;
+            return Ok(JSValue::TRUE);
+        }
     }
 }
 
@@ -896,8 +1152,11 @@ pub(crate) const js_iterator_proto_full_funcs: &[FieldDef] = &[
     FieldDef::FUNC("find", 1, js_iterator_proto_find, 0),
     FieldDef::FUNC("forEach", 1, js_iterator_proto_forEach, 0),
     FieldDef::FUNC("some", 1, js_iterator_proto_some, 0),
+    FieldDef::FUNC("includes", 1, js_iterator_proto_includes, 0),
     FieldDef::FUNC("reduce", 1, js_iterator_proto_reduce, 0),
     FieldDef::FUNC("toArray", 0, js_iterator_proto_toArray, 0),
+    FieldDef::FUNC("chunks", 1, js_iterator_proto_chunks, 0),
+    FieldDef::FUNC("windows", 1, js_iterator_proto_windows, 0),
     FieldDef::FUNC(
         "drop",
         1,

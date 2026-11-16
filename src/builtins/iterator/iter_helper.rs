@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 John Ray <996351336@qq.com>
 
-use std::{cell::Cell, ptr::NonNull};
+use std::{
+    cell::{Cell, RefCell},
+    ptr::NonNull,
+};
 
 use gc_lite::{GcHead, GcTrace, GcTraceCtx};
 
 use crate::{
     GcBind,
+    array::Array,
     class::ClassID,
     context::ScopedContext,
     error::JSResult,
@@ -28,6 +32,8 @@ pub(crate) enum JSIteratorHelperKind {
     FlatMap,
     Map,
     Take,
+    Chunks,
+    Windows,
 }
 
 #[derive(Debug)]
@@ -43,6 +49,10 @@ pub struct IteratorHelperData {
     pub(crate) executing: Cell<bool>,
     pub(crate) done: Cell<bool>,
     pub(crate) source_closed: Cell<bool>,
+    /// Buffer for chunks/windows helpers.
+    pub(crate) buffer: RefCell<Vec<JSValue>>,
+    /// Extra mode/state: for windows, 0 = only-full, 1 = allow-partial.
+    pub(crate) mode: Cell<u8>,
 }
 
 impl GcTrace for IteratorHelperData {
@@ -53,6 +63,9 @@ impl GcTrace for IteratorHelperData {
         if self.has_inner.get() {
             self.inner.get().trace(tr);
             self.inner_next.get().trace(tr);
+        }
+        for v in self.buffer.borrow().iter() {
+            v.trace(tr);
         }
     }
 }
@@ -153,6 +166,8 @@ fn js_iterator_helper_next(ctx: &mut ScopedContext, cc: CallContext) -> JSResult
         JSIteratorHelperKind::FlatMap => flatmap_next(ctx, this_obj, ip),
         JSIteratorHelperKind::Map => map_next(ctx, ip),
         JSIteratorHelperKind::Take => take_next(ctx, ip),
+        JSIteratorHelperKind::Chunks => chunks_next(ctx, ip),
+        JSIteratorHelperKind::Windows => windows_next(ctx, ip),
     };
 
     ip.executing.set(false);
@@ -322,6 +337,103 @@ fn take_next(ctx: &mut ScopedContext, ip: &IteratorHelperData) -> JSResult {
         ip.done.set(true);
     }
     make_iterator_next_result(ctx, value, false)
+}
+
+fn chunks_next(ctx: &mut ScopedContext, ip: &IteratorHelperData) -> JSResult {
+    let chunk_size = ip.count.get() as usize;
+    loop {
+        // Need to fill buffer up to chunk_size
+        while ip.buffer.borrow().len() < chunk_size {
+            let (value, done) = call_iterator_next(ctx, ip.obj, ip.next)?;
+            if done {
+                ip.source_closed.set(true);
+                ip.done.set(true);
+                let mut buf = ip.buffer.borrow_mut();
+                if buf.is_empty() {
+                    return make_iterator_next_result(ctx, JSValue::UNDEFINED, true);
+                }
+                let out = std::mem::take(&mut *buf);
+                drop(buf);
+                let arr = Array::from_values(ctx, out)?;
+                return make_iterator_next_result(ctx, arr.into(), false);
+            }
+            ip.buffer.borrow_mut().push(value);
+        }
+
+        // buffer has exactly chunk_size elements (or more? shouldn't happen)
+        let mut buf = ip.buffer.borrow_mut();
+        if buf.len() >= chunk_size {
+            let chunk: Vec<JSValue> = buf.drain(0..chunk_size).collect();
+            drop(buf);
+            let arr = Array::from_values(ctx, chunk)?;
+            return make_iterator_next_result(ctx, arr.into(), false);
+        }
+    }
+}
+
+fn windows_next(ctx: &mut ScopedContext, ip: &IteratorHelperData) -> JSResult {
+    let window_size = ip.count.get() as usize;
+    let allow_partial = ip.mode.get() == 1;
+
+    // If buffer is empty, try to fill initial window
+    if ip.buffer.borrow().is_empty() && !ip.source_closed.get() {
+        while ip.buffer.borrow().len() < window_size {
+            let (value, done) = call_iterator_next(ctx, ip.obj, ip.next)?;
+            if done {
+                ip.source_closed.set(true);
+                ip.done.set(true);
+                if allow_partial {
+                    let mut buf = ip.buffer.borrow_mut();
+                    if !buf.is_empty() && buf.len() < window_size {
+                        let out = std::mem::take(&mut *buf);
+                        drop(buf);
+                        let arr = Array::from_values(ctx, out)?;
+                        return make_iterator_next_result(ctx, arr.into(), false);
+                    }
+                }
+                return make_iterator_next_result(ctx, JSValue::UNDEFINED, true);
+            }
+            ip.buffer.borrow_mut().push(value);
+        }
+        // initial full window ready
+        let snapshot = ip.buffer.borrow().clone();
+        let arr = Array::from_values(ctx, snapshot)?;
+        // advance window: remove first element, will read next on subsequent call
+        ip.buffer.borrow_mut().remove(0);
+        return make_iterator_next_result(ctx, arr.into(), false);
+    }
+
+    // Subsequent windows: buffer currently has window_size-1 elements (after previous remove)
+    if ip.source_closed.get() {
+        ip.done.set(true);
+        return make_iterator_next_result(ctx, JSValue::UNDEFINED, true);
+    }
+
+    // Read one more element to complete next window
+    let (value, done) = call_iterator_next(ctx, ip.obj, ip.next)?;
+    if done {
+        ip.source_closed.set(true);
+        ip.done.set(true);
+        if allow_partial {
+            let mut buf = ip.buffer.borrow_mut();
+            if !buf.is_empty() && buf.len() < window_size {
+                let out = std::mem::take(&mut *buf);
+                drop(buf);
+                let arr = Array::from_values(ctx, out)?;
+                return make_iterator_next_result(ctx, arr.into(), false);
+            }
+        }
+        // buffer has window_size-1 elements but not enough for full window and no partial allowed
+        ip.buffer.borrow_mut().clear();
+        return make_iterator_next_result(ctx, JSValue::UNDEFINED, true);
+    }
+
+    ip.buffer.borrow_mut().push(value);
+    debug_assert!(ip.buffer.borrow().len() == window_size);
+    let snapshot = ip.buffer.borrow().clone();
+    let arr = Array::from_values(ctx, snapshot)?;
+    ip.buffer.borrow_mut().remove(0);
+    make_iterator_next_result(ctx, arr.into(), false)
 }
 
 // =========================================================================

@@ -67,12 +67,12 @@ fn current_thread_stack_bottom() -> usize {
 
 #[cfg(any(target_os = "linux", target_os = "netbsd"))]
 unsafe fn current_thread_attr(attr: *mut libc::pthread_attr_t) -> i32 {
-    libc::pthread_getattr_np(libc::pthread_self(), attr)
+    unsafe { libc::pthread_getattr_np(libc::pthread_self(), attr) }
 }
 
 #[cfg(any(target_os = "freebsd", target_os = "dragonfly"))]
 unsafe fn current_thread_attr(attr: *mut libc::pthread_attr_t) -> i32 {
-    libc::pthread_attr_get_np(libc::pthread_self(), attr)
+    unsafe { libc::pthread_attr_get_np(libc::pthread_self(), attr) }
 }
 
 #[cfg(target_os = "macos")]

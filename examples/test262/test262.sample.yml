@@ -253,8 +253,7 @@ exclude_features:
     "legacy-regexp",
     "source-phase-imports",
     "source-phase-imports-module-source",
-    "iterator-chunking",
-    "iterator-includes",
+
     "import-text",
     "decorators",
     "ShadowRealm",
