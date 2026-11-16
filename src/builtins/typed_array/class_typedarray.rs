@@ -400,6 +400,9 @@ fn js_typed_array_set_internal(
     }
 
     dest.ensure_attached(ctx)?;
+    if dest.array_buffer().payload().is_immutable() {
+        return Err(ctx.throw_type_error("Cannot write to an immutable ArrayBuffer"));
+    }
 
     // Per spec, the destination's length (and out-of-bounds status) is observed
     // before the source is read, so that a resize triggered by reading the
@@ -536,6 +539,9 @@ fn js_typed_array_copyWithin(ctx: &mut ScopedContext, cc: CallContext) -> JSResu
     if count > 0 {
         let mut tao = TypedArray::try_from(cc.this())?;
         tao.ensure_attached(ctx)?;
+        if tao.array_buffer().payload().is_immutable() {
+            return Err(ctx.throw_type_error("Cannot write to an immutable ArrayBuffer"));
+        }
 
         // Re-validate bounds after argument coercions: the buffer may have been
         // resized or detached, in which case an out-of-bounds view throws.
@@ -570,6 +576,9 @@ fn js_typed_array_fill(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
 
     // we are sure cc.this() is a TypedArray
     let mut ta = cc.this().as_object_TypedArray().unwrap();
+    if ta.array_buffer().payload().is_immutable() {
+        return Err(ctx.throw_type_error("Cannot write to an immutable ArrayBuffer"));
+    }
 
     let shift = TypedArray::SIZE_LOG2(ta.class_id());
     let val = cc.arg(0);
@@ -757,6 +766,9 @@ fn js_typed_array_reverse(ctx: &mut ScopedContext, cc: CallContext) -> JSResult 
     let len = js_typed_array_get_length_internal(ctx, cc.this())?;
     if len > 0 {
         let mut ta = cc.this().as_object_TypedArray().unwrap();
+        if ta.array_buffer().payload().is_immutable() {
+            return Err(ctx.throw_type_error("Cannot write to an immutable ArrayBuffer"));
+        }
 
         macro_rules! swap_slice {
             ($ty:ident, $shift:expr) => {
@@ -1089,6 +1101,9 @@ fn js_typed_array_sort(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         let Some(ta) = this_val.as_object_TypedArray() else {
             return Err(ctx.throw_type_error("not a TypedArray"));
         };
+        if ta.array_buffer().payload().is_immutable() {
+            return Err(ctx.throw_type_error("Cannot write to an immutable ArrayBuffer"));
+        }
 
         // NOTE: the comparator (and any re-entrant `sort`) may read or write this
         // array while we are sorting. We therefore take the buffer content out and

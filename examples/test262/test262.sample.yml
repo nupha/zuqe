@@ -258,7 +258,6 @@ exclude_features:
     "import-text",
     "decorators",
     "ShadowRealm",
-    "immutable-arraybuffer",
     "await-dictionary",
     "import-defer",
     "export-defer",

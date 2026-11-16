@@ -253,6 +253,9 @@ fn js_dataview_setValue(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     };
 
     dv.ensure_attached(ctx)?;
+    if dv.array_buffer().payload().is_immutable() {
+        return Err(ctx.throw_type_error("Cannot write to an immutable ArrayBuffer"));
+    }
     // SetViewValue: the out-of-bounds TypeError is checked before the
     // RangeError below.
     if dv.is_out_of_bounds() {

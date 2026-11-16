@@ -630,6 +630,10 @@ pub fn js_uint8array_proto_setFromBase64(ctx: &mut ScopedContext, cc: CallContex
     let string_val = cc.arg(0);
     let options = cc.arg(1);
 
+    if ta.array_buffer().payload().is_immutable() {
+        return Err(ctx.throw_type_error("TypedArray is backed by an immutable ArrayBuffer"));
+    }
+
     if !string_val.is_string() {
         return Err(ctx.throw_type_error(
             "Uint8Array.prototype.setFromBase64: first argument must be a string",
@@ -693,6 +697,10 @@ pub fn js_uint8array_proto_setFromBase64(ctx: &mut ScopedContext, cc: CallContex
 pub fn js_uint8array_proto_setFromHex(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let mut ta = require_uint8_array(ctx, cc.this())?;
     let string_val = cc.arg(0);
+
+    if ta.array_buffer().payload().is_immutable() {
+        return Err(ctx.throw_type_error("TypedArray is backed by an immutable ArrayBuffer"));
+    }
 
     if !string_val.is_string() {
         return Err(ctx

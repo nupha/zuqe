@@ -232,6 +232,9 @@ fn atomic_rmw(
     // was validated and may have detached the buffer; re-check before the
     // access (spec: a detached buffer throws TypeError).
     ta.ensure_attached(ctx)?;
+    if ta.array_buffer().payload().is_immutable() {
+        return Err(ctx.throw_type_error("Cannot write to an immutable ArrayBuffer"));
+    }
     let (width, signed, is_bigint) = elem_info(cid).unwrap();
     let mask = mask_for(width);
     let old_bits = ta.with_bytes_mut(|buf| {
@@ -315,6 +318,9 @@ pub fn js_atomics_store(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let value_bits = value_to_bits(ctx, cc.arg(2), signed, is_bigint, width)?;
     // `ToNumber`/`ToBigInt` of the value may detach the buffer (spec: re-check).
     ta.ensure_attached(ctx)?;
+    if ta.array_buffer().payload().is_immutable() {
+        return Err(ctx.throw_type_error("Cannot write to an immutable ArrayBuffer"));
+    }
     // Atomics.store returns the stored (converted) value, not the previous value.
     ta.with_bytes_mut(|buf| {
         let off = nth * (width as usize / 8);
@@ -345,6 +351,9 @@ pub fn js_atomics_compare_exchange(ctx: &mut ScopedContext, cc: CallContext) -> 
     let replacement = value_to_bits(ctx, cc.arg(3), signed, is_bigint, width)?;
     // Both conversions can run user code that detaches the buffer.
     ta.ensure_attached(ctx)?;
+    if ta.array_buffer().payload().is_immutable() {
+        return Err(ctx.throw_type_error("Cannot write to an immutable ArrayBuffer"));
+    }
     let mask = mask_for(width);
     let old_bits = ta.with_bytes_mut(|buf| {
         let off = nth * (width as usize / 8);

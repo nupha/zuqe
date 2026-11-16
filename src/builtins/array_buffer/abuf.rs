@@ -166,6 +166,8 @@ pub struct ArrayBufferPayload {
     resizable: bool,
     /// maximum byte length for a resizable buffer; 0 if not resizable.
     max_byte_length: usize,
+    /// whether the buffer is immutable (created by transferToImmutable/sliceToImmutable).
+    immutable: bool,
     opaque: *mut c_void,
 }
 
@@ -192,6 +194,12 @@ impl ArrayBufferPayload {
     #[inline(always)]
     pub const fn is_resizable(&self) -> bool {
         self.resizable
+    }
+
+    /// whether the buffer is immutable.
+    #[inline(always)]
+    pub const fn is_immutable(&self) -> bool {
+        self.immutable
     }
 
     /// maximum byte length for a resizable buffer; 0 if not resizable.
@@ -302,6 +310,7 @@ impl ArrayBuffer {
             typed_array_list: Vec::new(),
             resizable: false,
             max_byte_length: 0,
+            immutable: false,
             opaque,
         });
         ab.sync_view();
@@ -360,6 +369,7 @@ impl ArrayBuffer {
             typed_array_list: Vec::new(),
             resizable,
             max_byte_length,
+            immutable: false,
             opaque,
         });
         let mut obj = ctx
@@ -435,6 +445,9 @@ impl ArrayBuffer {
 
         let abuf = self.payload_mut();
         abuf.ensure_attached(ctx)?;
+        if unlikely(abuf.is_immutable()) {
+            return Err(ctx.throw_type_error("ArrayBuffer is immutable"));
+        }
         if unlikely(!abuf.is_resizable()) {
             return Err(ctx.throw_type_error("ArrayBuffer is not resizable"));
         }
@@ -663,7 +676,7 @@ impl ArrayBuffer {
     pub fn detatch(&mut self, ctx: &mut ScopedContext) {
         let abuf = self.payload_mut();
 
-        if !abuf.is_detached() {
+        if !abuf.is_detached() && !abuf.is_immutable() {
             let data0 = abuf.replace(ABufData::Empty);
 
             if let ABufData::Raw(ptr, len, fin) = data0
@@ -705,7 +718,7 @@ impl ArrayBuffer {
     /// detachable, and `Raw` data carries a free function tied to this payload.
     pub(crate) fn detatch_take_owned(&mut self, ctx: &mut ScopedContext) -> Option<Box<[u8]>> {
         let abuf = self.payload_mut();
-        if abuf.is_detached() || !matches!(abuf.data(), ABufData::Owned(_)) {
+        if abuf.is_detached() || abuf.is_immutable() || !matches!(abuf.data(), ABufData::Owned(_)) {
             return None;
         }
         let data = abuf.replace(ABufData::Empty);
@@ -734,6 +747,22 @@ impl ArrayBuffer {
             ABufData::Owned(b) => Some(b),
             _ => unreachable!("checked Owned above"),
         }
+    }
+
+    /// Create an immutable ArrayBuffer from owned bytes.
+    pub(crate) fn from_immutable_bytes(
+        ctx: &mut ScopedContext,
+        new_target: JSValue,
+        bytes: Box<[u8]>,
+    ) -> Result<Self, i32> {
+        let mut ab = Self::create_internal(
+            ctx,
+            new_target,
+            ABufData::Owned(bytes),
+            std::ptr::null_mut(),
+        )?;
+        ab.payload_mut().immutable = true;
+        Ok(ab)
     }
 }
 
@@ -814,6 +843,7 @@ mod tests {
             typed_array_list: Vec::new(),
             resizable: false,
             max_byte_length: 0,
+            immutable: false,
             opaque: std::ptr::null_mut(),
         };
         assert_eq!(payload.view.direct, 0, "an empty buffer is not readable");
