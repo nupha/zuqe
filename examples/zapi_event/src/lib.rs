@@ -62,13 +62,14 @@ impl EventEmitter {
         let ee = cc.this();
         let event = cc.arg(0).raw();
         let handler = cc.arg(1).raw();
-        let p = EventEmitter::payload_mut(cx, ee)
-            .ok_or_else(|| cx.throw_type("not an EventEmitter"))?;
-        p.listeners.push(Listener {
-            event,
-            handler,
-            once: false,
-        });
+        EventEmitter::with_payload_mut(ee, |p| {
+            p.listeners.push(Listener {
+                event,
+                handler,
+                once: false,
+            });
+        })
+        .ok_or_else(|| cx.throw_type("not an EventEmitter"))?;
         Ok(ee)
     }
 
@@ -79,13 +80,14 @@ impl EventEmitter {
         let ee = cc.this();
         let event = cc.arg(0).raw();
         let handler = cc.arg(1).raw();
-        let p = EventEmitter::payload_mut(cx, ee)
-            .ok_or_else(|| cx.throw_type("not an EventEmitter"))?;
-        p.listeners.push(Listener {
-            event,
-            handler,
-            once: true,
-        });
+        EventEmitter::with_payload_mut(ee, |p| {
+            p.listeners.push(Listener {
+                event,
+                handler,
+                once: true,
+            });
+        })
+        .ok_or_else(|| cx.throw_type("not an EventEmitter"))?;
         Ok(ee)
     }
 
@@ -95,15 +97,16 @@ impl EventEmitter {
         let ee = cc.this();
         let event = cc.arg(0).raw();
         let handler = cc.arg(1).raw();
-        let p = EventEmitter::payload_mut(cx, ee)
-            .ok_or_else(|| cx.throw_type("not an EventEmitter"))?;
-        if let Some(pos) = p
-            .listeners
-            .iter()
-            .position(|l| l.event == event && l.handler == handler)
-        {
-            p.listeners.remove(pos);
-        }
+        EventEmitter::with_payload_mut(ee, |p| {
+            if let Some(pos) = p
+                .listeners
+                .iter()
+                .position(|l| l.event == event && l.handler == handler)
+            {
+                p.listeners.remove(pos);
+            }
+        })
+        .ok_or_else(|| cx.throw_type("not an EventEmitter"))?;
         Ok(ee)
     }
 
@@ -112,9 +115,10 @@ impl EventEmitter {
     fn remove_all<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
         let ee = cc.this();
         let event = cc.arg(0).raw();
-        let p = EventEmitter::payload_mut(cx, ee)
-            .ok_or_else(|| cx.throw_type("not an EventEmitter"))?;
-        p.listeners.retain(|l| l.event != event);
+        EventEmitter::with_payload_mut(ee, |p| {
+            p.listeners.retain(|l| l.event != event);
+        })
+        .ok_or_else(|| cx.throw_type("not an EventEmitter"))?;
         Ok(ee)
     }
 
@@ -129,15 +133,14 @@ impl EventEmitter {
         // Snapshot the matching handlers (copies of raw handles), so no payload
         // borrow is held across the handler calls below (handlers may re-enter
         // the emitter).
-        let pending: Vec<(ZqRawValue, bool)> = {
-            let p = EventEmitter::payload_mut(cx, ee)
-                .ok_or_else(|| cx.throw_type("not an EventEmitter"))?;
+        let pending: Vec<(ZqRawValue, bool)> = EventEmitter::with_payload_mut(ee, |p| {
             p.listeners
                 .iter()
                 .filter(|l| l.event == event)
                 .map(|l| (l.handler, l.once))
                 .collect()
-        };
+        })
+        .ok_or_else(|| cx.throw_type("not an EventEmitter"))?;
         if pending.is_empty() {
             return Ok(ZqValue::bool(false));
         }
@@ -159,10 +162,11 @@ impl EventEmitter {
                 .filter(|&&(_, o)| o)
                 .map(|&(h, _)| h)
                 .collect();
-            let p = EventEmitter::payload_mut(cx, ee)
-                .ok_or_else(|| cx.throw_type("not an EventEmitter"))?;
-            p.listeners
-                .retain(|l| l.event != event || !once_handlers.contains(&l.handler));
+            EventEmitter::with_payload_mut(ee, |p| {
+                p.listeners
+                    .retain(|l| l.event != event || !once_handlers.contains(&l.handler));
+            })
+            .ok_or_else(|| cx.throw_type("not an EventEmitter"))?;
         }
         Ok(ZqValue::bool(true))
     }
@@ -179,7 +183,9 @@ impl EventEmitter {
     #[zq_static_method(name = "isEmitter")]
     fn is_emitter<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
         let v = cc.arg(0);
-        Ok(ZqValue::bool(EventEmitter::payload(cx, v).is_some()))
+        Ok(ZqValue::bool(
+            EventEmitter::with_payload(v, |_| ()).is_some(),
+        ))
     }
 
     // Static accessor backed by a class-level flag (get/set share one body).

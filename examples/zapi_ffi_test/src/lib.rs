@@ -530,19 +530,23 @@ impl Point {
 
     #[zq_method]
     fn sum<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
-        let p = Point::payload(cx, cc.this()).ok_or_else(|| cx.throw_type("not a Point"))?;
-        Ok(ZqValue::number(p.x + p.y))
+        let sum = Point::with_payload(cc.this(), |p| p.x + p.y)
+            .ok_or_else(|| cx.throw_type("not a Point"))?;
+        Ok(ZqValue::number(sum))
     }
 
     #[zq_method(name = "tag")]
     fn tag<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
-        let p = Point::payload(cx, cc.this()).ok_or_else(|| cx.throw_type("not a Point"))?;
-        Ok(ZqValue::from(p.tag))
+        let tag = Point::with_payload(cc.this(), |p| p.tag)
+            .ok_or_else(|| cx.throw_type("not a Point"))?;
+        Ok(ZqValue::from(tag))
     }
 
     #[zq_static_method(name = "isPoint")]
     fn is_point<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
-        Ok(ZqValue::bool(Point::payload(cx, cc.arg(0)).is_some()))
+        Ok(ZqValue::bool(
+            Point::with_payload(cc.arg(0), |_| ()).is_some(),
+        ))
     }
 }
 

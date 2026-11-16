@@ -255,30 +255,35 @@ impl Counter {
     #[zq_method]
     fn increment<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
         let c = cc.this();
-        let p = Counter::payload_mut(cx, c).ok_or_else(|| cx.throw_type("not a Counter"))?;
-        p.count += 1;
-        Ok(ZqValue::number(p.count as f64))
+        let count = Counter::with_payload_mut(c, |p| {
+            p.count += 1;
+            p.count
+        })
+        .ok_or_else(|| cx.throw_type("not a Counter"))?;
+        Ok(ZqValue::number(count as f64))
     }
 
     #[zq_method(name = "value")]
     fn value<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
         let c = cc.this();
-        let p = Counter::payload(cx, c).ok_or_else(|| cx.throw_type("not a Counter"))?;
-        Ok(ZqValue::number(p.count as f64))
+        let count = Counter::with_payload(c, |p| p.count)
+            .ok_or_else(|| cx.throw_type("not a Counter"))?;
+        Ok(ZqValue::number(count as f64))
     }
 
     #[zq_method(name = "label")]
     fn label<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
         let c = cc.this();
-        let p = Counter::payload(cx, c).ok_or_else(|| cx.throw_type("not a Counter"))?;
-        Ok(ZqValue::from(p.label))
+        let label = Counter::with_payload(c, |p| p.label)
+            .ok_or_else(|| cx.throw_type("not a Counter"))?;
+        Ok(ZqValue::from(label))
     }
 
     /// `Counter.isCounter(v)` — static method (on the constructor).
     #[zq_static_method(name = "isCounter")]
     fn is_counter<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
         let v = cc.arg(0);
-        Ok(ZqValue::bool(Counter::payload(cx, v).is_some()))
+        Ok(ZqValue::bool(Counter::with_payload(v, |_| ()).is_some()))
     }
 
     /// `takeCount()` — detaches and drops the payload, releasing it before GC.
@@ -318,8 +323,9 @@ impl RichCounter {
     #[zq_method(name = "richName")]
     fn rich_name<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
         let c = cc.this();
-        let p = RichCounter::payload(cx, c).ok_or_else(|| cx.throw_type("not a RichCounter"))?;
-        Ok(ZqValue::from(p.label))
+        let label = RichCounter::with_payload(c, |p| p.label)
+            .ok_or_else(|| cx.throw_type("not a RichCounter"))?;
+        Ok(ZqValue::from(label))
     }
 }
 
