@@ -233,7 +233,10 @@ fn run_measurement(limits: &[usize], max_n: usize, gate: usize) -> i32 {
         return 2;
     };
 
-    println!("  => approx {:.0} bytes of C stack per native->JS reentry level", bytes);
+    println!(
+        "  => approx {:.0} bytes of C stack per native->JS reentry level",
+        bytes
+    );
     if capped {
         println!("  (note: depth hit --max at some limit; raise --max for a tighter fit)");
     }
@@ -242,7 +245,11 @@ fn run_measurement(limits: &[usize], max_n: usize, gate: usize) -> i32 {
         println!("  gate ({} bytes/level): PASS", gate);
         0
     } else {
-        println!("  gate ({} bytes/level): FAIL ({:.1}x over)", gate, bytes / gate as f64);
+        println!(
+            "  gate ({} bytes/level): FAIL ({:.1}x over)",
+            gate,
+            bytes / gate as f64
+        );
         1
     }
 }

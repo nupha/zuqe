@@ -10,3 +10,6 @@
 !skills/**
 !docs/
 !docs/**
+
+Cargo.lock
+**/Cargo.lock

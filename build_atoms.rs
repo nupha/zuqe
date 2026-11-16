@@ -393,7 +393,8 @@ pub fn gen_atoms(outfile: &Path) {
         .iter()
         .zip(&text)
         .map(|(name, txt)| {
-            let (kind_str, _kind_num) = if name.starts_with("Symbol_") || name.eq(&"Private_brand") {
+            let (kind_str, _kind_num) = if name.starts_with("Symbol_") || name.eq(&"Private_brand")
+            {
                 ("AtomKind::Symbol", 3u32)
             } else {
                 ("AtomKind::String", 1u32)
@@ -406,15 +407,15 @@ pub fn gen_atoms(outfile: &Path) {
         .collect::<String>();
 
     output.push(
-            "// ATOM_CONST_DEFS, indexed by (atom_id - 1). Fields:\n\
+        "// ATOM_CONST_DEFS, indexed by (atom_id - 1). Fields:\n\
              //   .0 text: const atom content (\"\" / \"<brand>\" / \"Symbol.XXX\").\n\
              //   .1 kind: AtomKind::Symbol for Symbol_* & Private_brand, else String.\n\
              // The content hash is not stored: the runtime computes it with the\n\
              // process's hash secret folded in. Symbol node atom_hash is\n\
              // JS_ATOM_HASH_SYMBOL / JS_ATOM_HASH_PRIVATE instead (see\n\
              // RuntimeImpl::const_atom_value)."
-                .to_string(),
-        );
+            .to_string(),
+    );
 
     output.push(format!(
         "pub const ATOM_CONST_DEFS: &[(&str, AtomKind)] = &[{const_defs}];"
