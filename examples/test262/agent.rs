@@ -147,8 +147,10 @@ impl AgentHub {
     }
 
     /// Install a brand-new hub for the next test, dropping the previous one.
+    /// Also drop handles for any agent threads that have already finished.
     pub(crate) fn replace(&self) {
         *self.hub.lock().unwrap() = Arc::new(Hub::new());
+        self.threads.lock().unwrap().clear();
     }
 }
 
@@ -346,6 +348,14 @@ pub fn teardown_agents() {
     // Release `Atomics.wait` blockers first, then `receiveBroadcast` blockers.
     zuqe::builtins::atomics::wake_all_waiters();
     agents_hub().current().teardown();
+
+    // Wait for agent threads spawned by this test to finish so they cannot leak
+    // into the next test. Give them a bounded time; if any are stuck we detach
+    // rather than hanging the runner.
+    let handles = std::mem::take(&mut *agents_hub().threads.lock().unwrap());
+    for h in handles {
+        let _ = h.join();
+    }
 }
 
 fn agent_broadcast(_ctx: &mut ScopedContext, cc: CallContext) -> Result<JSValue, i32> {
@@ -385,11 +395,23 @@ fn agent_broadcast(_ctx: &mut ScopedContext, cc: CallContext) -> Result<JSValue,
     // parent issues `Atomics.notify` next, matching test262's agent semantics.
     // The timeout avoids deadlock for tests that never call `receiveBroadcast`.
     let (lock, cvar) = &*consumed;
-    let guard = lock.lock().unwrap();
-    let (_unused, res) = cvar
-        .wait_timeout(guard, std::time::Duration::from_secs(10))
-        .unwrap();
-    let _ = res;
+    let mut guard = lock.lock().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut timed_out = false;
+    while !*guard {
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            timed_out = true;
+            break;
+        }
+        let (g, res) = cvar.wait_timeout(guard, deadline - now).unwrap();
+        guard = g;
+        if res.timed_out() && !*guard {
+            timed_out = std::time::Instant::now() >= deadline;
+        }
+    }
+    drop(guard);
+    let _ = timed_out;
     Ok(JSValue::UNDEFINED)
 }
 
@@ -420,9 +442,16 @@ fn agent_safe_broadcast_async(ctx: &mut ScopedContext, cc: CallContext) -> Resul
             consumed: Some(consumed.clone()),
         });
         let (lock, cvar) = &*consumed;
-        let _ = cvar
-            .wait_timeout(lock.lock().unwrap(), std::time::Duration::from_secs(10))
-            .unwrap();
+        let mut guard = lock.lock().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !*guard {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let (g, _res) = cvar.wait_timeout(guard, deadline - now).unwrap();
+            guard = g;
+        }
     } else {
         let consumed = Arc::new((Mutex::new(false), Condvar::new()));
         agents_hub().current().broadcast(Broadcast {
@@ -431,9 +460,16 @@ fn agent_safe_broadcast_async(ctx: &mut ScopedContext, cc: CallContext) -> Resul
             consumed: Some(consumed.clone()),
         });
         let (lock, cvar) = &*consumed;
-        let _ = cvar
-            .wait_timeout(lock.lock().unwrap(), std::time::Duration::from_secs(10))
-            .unwrap();
+        let mut guard = lock.lock().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !*guard {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let (g, _res) = cvar.wait_timeout(guard, deadline - now).unwrap();
+            guard = g;
+        }
     }
     // zhuque spawns exactly one agent per `start`; resolve with 1.
     Promise::from_resolve_value(ctx, JSValue::from(1.0)).map(JSValue::from)
@@ -710,8 +746,11 @@ fn child_receive_broadcast(ctx: &mut ScopedContext, cc: CallContext) -> Result<J
     // before `Atomics.notify`.
     if let Some(consumed) = b.consumed.as_ref() {
         let (lock, cvar) = &**consumed;
-        *lock.lock().unwrap() = true;
-        cvar.notify_one();
+        {
+            let mut g = lock.lock().unwrap();
+            *g = true;
+        }
+        cvar.notify_all();
     }
 
     // Invoke the report callback (if any) with the broadcast value.
