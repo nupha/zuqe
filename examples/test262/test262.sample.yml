@@ -263,6 +263,5 @@ exclude_features:
     "import-defer",
     "export-defer",
     "import-bytes",
-    "nonextensible-applies-to-private",
     "error-stack-accessor",
   ]

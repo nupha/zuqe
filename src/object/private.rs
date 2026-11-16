@@ -168,11 +168,7 @@ impl JSValue {
         val: JSValue,
     ) -> Result<(), i32> {
         if let Some(mut o) = self.as_object() {
-            if unlikely(!o.flags().extensible()) {
-                Err(ctx.throw_type_error("object is nonextensible for private field"))
-            } else {
-                o.set_private_field(ctx, name, val)
-            }
+            o.set_private_field(ctx, name, val)
         } else {
             Err(ctx.throw_type_error_not_an_object())
         }
