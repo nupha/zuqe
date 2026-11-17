@@ -112,13 +112,13 @@ fn n_number<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqErro
 
 #[zq_function(name = "nString")]
 fn n_string<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
-    let s = cc.arg(0).to_utf8_string(cx)?;
+    let s = cc.arg(0).string_read_utf8(cx)?;
     ZqValue::new_string(cx, &s)
 }
 
 #[zq_function(name = "nSymbol")]
 fn n_symbol<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
-    let d = cc.arg(0).to_utf8_string(cx)?;
+    let d = cc.arg(0).string_read_utf8(cx)?;
     ZqValue::new_symbol(cx, &d)
 }
 
@@ -131,10 +131,10 @@ fn symbol_desc<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqE
 #[zq_function(name = "nObject")]
 fn n_object<'a>(cx: ZqCtx<'a>, _cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
     let obj = ZqValue::new_object(cx)?;
-    obj.set_str(cx, "kind", ZqValue::new_string(cx, "demo")?)?;
-    obj.set_str(cx, "n", 3i32)?;
+    obj.set_property_str(cx, "kind", ZqValue::new_string(cx, "demo")?)?;
+    obj.set_property_str(cx, "n", 3i32)?;
     let arr = ZqValue::new_array(cx, &[ZqValue::int32(1), ZqValue::int32(2)])?;
-    obj.set_str(cx, "arr", arr)?;
+    obj.set_property_str(cx, "arr", arr)?;
     Ok(obj)
 }
 
@@ -160,7 +160,7 @@ fn n_bigint_u64<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, Zq
 
 #[zq_function(name = "nBigIntU64Str")]
 fn n_bigint_u64_str<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
-    let s = cc.arg(0).to_utf8_string(cx)?;
+    let s = cc.arg(0).string_read_utf8(cx)?;
     let v: u64 = s
         .parse()
         .map_err(|_| cx.throw_range("not a u64 decimal string"))?;
@@ -170,7 +170,7 @@ fn n_bigint_u64_str<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>
 #[zq_function(name = "nError")]
 fn n_error<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
     let kind = error_kind(cc.arg(0).to_i32(cx)?);
-    let msg = cc.arg(1).to_utf8_string(cx)?;
+    let msg = cc.arg(1).string_read_utf8(cx)?;
     ZqValue::new_error(cx, kind, &msg)
 }
 
@@ -205,12 +205,12 @@ fn v_int32<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError
 
 #[zq_function(name = "vToString")]
 fn v_to_string<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
-    cc.arg(0).to_js_string(cx)
+    cc.arg(0).to_jsstring(cx)
 }
 
 #[zq_function(name = "vUtf8")]
 fn v_utf8<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
-    let s = cc.arg(0).to_utf8_string(cx)?;
+    let s = cc.arg(0).string_read_utf8(cx)?;
     ZqValue::new_string(cx, &s)
 }
 
@@ -227,44 +227,44 @@ fn v_strict<'a>(_cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqErr
 
 #[zq_function(name = "pGet")]
 fn p_get<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
-    cc.arg(0).get(cx, cc.arg(1))
+    cc.arg(0).get_property(cx, cc.arg(1))
 }
 
 #[zq_function(name = "pSet")]
 fn p_set<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
-    cc.arg(0).set(cx, cc.arg(1), cc.arg(2))?;
+    cc.arg(0).set_property(cx, cc.arg(1), cc.arg(2))?;
     Ok(ZqValue::undefined())
 }
 
 #[zq_function(name = "pHas")]
 fn p_has<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
-    Ok(ZqValue::bool(cc.arg(0).has(cx, cc.arg(1))?))
+    Ok(ZqValue::bool(cc.arg(0).has_property(cx, cc.arg(1))?))
 }
 
 #[zq_function(name = "pDel")]
 fn p_del<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
-    Ok(ZqValue::bool(cc.arg(0).delete(cx, cc.arg(1))?))
+    Ok(ZqValue::bool(cc.arg(0).del_property(cx, cc.arg(1))?))
 }
 
 #[zq_function(name = "pGetStr")]
 fn p_get_str<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
-    cc.arg(0).get_str(cx, "abc")
+    cc.arg(0).get_property_str(cx, "abc")
 }
 
 #[zq_function(name = "pSetStr")]
 fn p_set_str<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
-    cc.arg(0).set_str(cx, "abc", cc.arg(1))?;
+    cc.arg(0).set_property_str(cx, "abc", cc.arg(1))?;
     Ok(ZqValue::undefined())
 }
 
 #[zq_function(name = "pHasStr")]
 fn p_has_str<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
-    Ok(ZqValue::bool(cc.arg(0).has_str(cx, "abc")?))
+    Ok(ZqValue::bool(cc.arg(0).has_property_str(cx, "abc")?))
 }
 
 #[zq_function(name = "pDelStr")]
 fn p_del_str<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
-    Ok(ZqValue::bool(cc.arg(0).delete_str(cx, "abc")?))
+    Ok(ZqValue::bool(cc.arg(0).del_property_str(cx, "abc")?))
 }
 
 #[zq_function(name = "pLen")]
@@ -278,13 +278,13 @@ fn p_len<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> 
 
 #[zq_function(name = "gGetStr")]
 fn g_get_str<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
-    let name = cc.arg(0).to_utf8_string(cx)?;
+    let name = cc.arg(0).string_read_utf8(cx)?;
     cx.get_global_str(&name)
 }
 
 #[zq_function(name = "gSetStr")]
 fn g_set_str<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
-    let name = cc.arg(0).to_utf8_string(cx)?;
+    let name = cc.arg(0).string_read_utf8(cx)?;
     Ok(ZqValue::bool(cx.set_global_str(&name, cc.arg(1))?))
 }
 
@@ -326,7 +326,7 @@ fn c_invoke<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqErro
 #[zq_function(name = "cInvokeStr")]
 fn c_invoke_str<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
     let target = cc.arg(0);
-    let method = cc.arg(1).to_utf8_string(cx)?;
+    let method = cc.arg(1).string_read_utf8(cx)?;
     let mut args = Vec::with_capacity(cc.len().saturating_sub(2));
     for i in 2..cc.len() {
         args.push(cc.arg(i));
@@ -431,8 +431,8 @@ fn gc_trace_unpin<'a>(_cx: ZqCtx<'a>, _cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>
 fn gc_force<'a>(cx: ZqCtx<'a>, _cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
     for i in 0..20_000i32 {
         let o = ZqValue::new_object(cx)?;
-        o.set_str(cx, "i", i)?;
-        o.set_str(
+        o.set_property_str(cx, "i", i)?;
+        o.set_property_str(
             cx,
             "s",
             ZqValue::new_string(cx, "garbage-garbage-garbage-garbage")?,
@@ -755,14 +755,14 @@ fn is_point_via_class<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'
 #[zq_function(name = "pDefine")]
 fn p_define<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
     cc.arg(0)
-        .define(cx, cc.arg(1), cc.arg(2), cc.arg(3).to_i32(cx)? as u32)?;
+        .define_property(cx, cc.arg(1), cc.arg(2), cc.arg(3).to_i32(cx)? as u32)?;
     Ok(ZqValue::undefined())
 }
 
 #[zq_function(name = "pDefineStr")]
 fn p_define_str<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
     cc.arg(0)
-        .define_str(cx, "abc", cc.arg(1), cc.arg(2).to_i32(cx)? as u32)?;
+        .define_property_str(cx, "abc", cc.arg(1), cc.arg(2).to_i32(cx)? as u32)?;
     Ok(ZqValue::undefined())
 }
 
@@ -795,15 +795,15 @@ fn descriptor_to_value<'a>(
     d: ZqPropertyDescriptor<'a>,
 ) -> Result<ZqValue<'a>, ZqError> {
     let o = ZqValue::new_object(cx)?;
-    o.set_str(cx, "accessor", d.is_accessor)?;
-    o.set_str(cx, "writable", d.flags & ZQ_PROP_WRITABLE != 0)?;
-    o.set_str(cx, "enumerable", d.flags & ZQ_PROP_ENUMERABLE != 0)?;
-    o.set_str(cx, "configurable", d.flags & ZQ_PROP_CONFIGURABLE != 0)?;
+    o.set_property_str(cx, "accessor", d.is_accessor)?;
+    o.set_property_str(cx, "writable", d.flags & ZQ_PROP_WRITABLE != 0)?;
+    o.set_property_str(cx, "enumerable", d.flags & ZQ_PROP_ENUMERABLE != 0)?;
+    o.set_property_str(cx, "configurable", d.flags & ZQ_PROP_CONFIGURABLE != 0)?;
     if d.is_accessor {
-        o.set_str(cx, "get", d.get)?;
-        o.set_str(cx, "set", d.set)?;
+        o.set_property_str(cx, "get", d.get)?;
+        o.set_property_str(cx, "set", d.set)?;
     } else {
-        o.set_str(cx, "value", d.value)?;
+        o.set_property_str(cx, "value", d.value)?;
     }
     Ok(o)
 }

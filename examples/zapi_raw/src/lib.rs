@@ -231,6 +231,7 @@ unsafe extern "C" fn call_js(env: ZqRawCtx, info: *mut ZqCallInfoS) -> ZqRawValu
         },
         argc: forwarded_count,
         magic: 0,
+        flags: 0,
     };
     unsafe { (api().call)(env, &mut call) }
 }
@@ -379,12 +380,12 @@ static BOX_DEF: ZqClassDef = ZqClassDef {
     finalize: Some(box_finalize),
     gc_trace: Some(box_trace),
     call: Some(box_new),
-    has_instance: None,
     call_arity: 1,
     proto_entries: BOX_PROTO.as_ptr(),
     proto_entries_len: BOX_PROTO.len(),
     static_entries: BOX_STATIC.as_ptr(),
     static_entries_len: BOX_STATIC.len(),
+    instance_call: None,
 };
 
 // ──────────────────────────────────────

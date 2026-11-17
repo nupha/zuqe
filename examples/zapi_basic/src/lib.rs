@@ -66,14 +66,14 @@ fn greet<'a>(cx: ZqCtx<'a>, _cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError>
 /// `echoString(s)` → `"echo:" + s` (reads a string argument, returns a string).
 #[zq_function(name = "echoString")]
 fn echo_string<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
-    let s = cc.arg(0).to_utf8_string(cx)?;
+    let s = cc.arg(0).string_read_utf8(cx)?;
     ZqValue::new_string(cx, &format!("echo:{s}"))
 }
 
 /// `strLen(s)` → byte length of the string.
 #[zq_function(name = "strLen")]
 fn str_len<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
-    let s = cc.arg(0).to_utf8_string(cx)?;
+    let s = cc.arg(0).string_read_utf8(cx)?;
     Ok(ZqValue::number(s.len() as f64))
 }
 
@@ -84,7 +84,7 @@ fn str_len<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError
 /// `makeSymbol(desc)` → `Symbol(desc)`.
 #[zq_function(name = "makeSymbol")]
 fn make_symbol<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
-    let desc = cc.arg(0).to_utf8_string(cx)?;
+    let desc = cc.arg(0).string_read_utf8(cx)?;
     ZqValue::new_symbol(cx, &desc)
 }
 
@@ -104,8 +104,8 @@ fn sym_desc<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqErro
 #[zq_function(name = "makeObject")]
 fn make_object<'a>(cx: ZqCtx<'a>, _cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
     let obj = ZqValue::new_object(cx)?;
-    obj.set_str(cx, "kind", ZqValue::new_string(cx, "demo")?)?;
-    obj.set_str(cx, "count", 7i32)?;
+    obj.set_property_str(cx, "kind", ZqValue::new_string(cx, "demo")?)?;
+    obj.set_property_str(cx, "count", 7i32)?;
     let nested = ZqValue::new_array(
         cx,
         &[
@@ -114,29 +114,29 @@ fn make_object<'a>(cx: ZqCtx<'a>, _cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, Zq
             ZqValue::new_string(cx, "x")?,
         ],
     )?;
-    obj.set_str(cx, "nested", nested)?;
+    obj.set_property_str(cx, "nested", nested)?;
     Ok(obj)
 }
 
 #[zq_function(name = "getProp")]
 fn get_prop<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
-    cc.arg(0).get(cx, cc.arg(1))
+    cc.arg(0).get_property(cx, cc.arg(1))
 }
 
 #[zq_function(name = "setProp")]
 fn set_prop<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
-    cc.arg(0).set(cx, cc.arg(1), cc.arg(2))?;
+    cc.arg(0).set_property(cx, cc.arg(1), cc.arg(2))?;
     Ok(ZqValue::undefined())
 }
 
 #[zq_function(name = "hasProp")]
 fn has_prop<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
-    Ok(ZqValue::bool(cc.arg(0).has(cx, cc.arg(1))?))
+    Ok(ZqValue::bool(cc.arg(0).has_property(cx, cc.arg(1))?))
 }
 
 #[zq_function(name = "delProp")]
 fn del_prop<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
-    Ok(ZqValue::bool(cc.arg(0).delete(cx, cc.arg(1))?))
+    Ok(ZqValue::bool(cc.arg(0).del_property(cx, cc.arg(1))?))
 }
 
 // ──────────────────────────────────────
@@ -168,13 +168,14 @@ fn array_len<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqErr
 #[zq_function(name = "arrayGet")]
 fn array_get<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
     let idx = cc.arg(1).to_i32(cx)?;
-    cc.arg(0).get(cx, ZqValue::number(idx as f64))
+    cc.arg(0).get_property(cx, ZqValue::number(idx as f64))
 }
 
 #[zq_function(name = "arraySet")]
 fn array_set<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
     let idx = cc.arg(1).to_i32(cx)?;
-    cc.arg(0).set(cx, ZqValue::number(idx as f64), cc.arg(2))?;
+    cc.arg(0)
+        .set_property(cx, ZqValue::number(idx as f64), cc.arg(2))?;
     Ok(ZqValue::undefined())
 }
 
@@ -208,7 +209,7 @@ fn make_date<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqErr
 #[zq_function(name = "dateTime")]
 fn date_time<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
     let d = cc.arg(0);
-    let get_time = d.get_str(cx, "getTime")?;
+    let get_time = d.get_property_str(cx, "getTime")?;
     get_time.call(cx, d, &[])
 }
 
@@ -222,13 +223,13 @@ fn make_u8<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError
 /// `u8Get(a, i)` → `a[i]`.
 #[zq_function(name = "u8Get")]
 fn u8_get<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
-    cc.arg(0).get(cx, cc.arg(1))
+    cc.arg(0).get_property(cx, cc.arg(1))
 }
 
 /// `u8Set(a, i, v)` → `a[i] = v`.
 #[zq_function(name = "u8Set")]
 fn u8_set<'a>(cx: ZqCtx<'a>, cc: ZqCallInfo<'a>) -> Result<ZqValue<'a>, ZqError> {
-    cc.arg(0).set(cx, cc.arg(1), cc.arg(2))?;
+    cc.arg(0).set_property(cx, cc.arg(1), cc.arg(2))?;
     Ok(ZqValue::undefined())
 }
 

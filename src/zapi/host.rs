@@ -190,6 +190,7 @@ pub(crate) fn zapi_trampoline_fn(
         argv: args.as_ptr(),
         argc: args.len(),
         magic: user_magic,
+        flags: 0,
     };
 
     let env = ctx as *mut ScopedContext as ZqRawCtx;
@@ -246,9 +247,10 @@ macro_rules! zapi_make_thunk {
             let mut info = zuqe_zapi::ffi::ZqCallInfoS {
                 target: 0,
                 this: cc.this().0,
-                args: raw_args.as_ptr(),
+                argv: raw_args.as_ptr(),
                 argc: cc.length(),
                 magic: 0,
+                flags: 0,
             };
             let result = unsafe { ($body)(&mut env, &mut info) };
             if result

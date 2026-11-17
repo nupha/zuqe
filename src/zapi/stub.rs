@@ -5,7 +5,10 @@ use std::{
     borrow::Cow,
     ffi::c_void,
     marker::PhantomData,
-    sync::{Arc, LazyLock, RwLock},
+    sync::{
+        Arc, LazyLock, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use gc_lite::{GcTrace, GcTraceCtx};
@@ -38,10 +41,12 @@ use zuqe_zapi::ffi::{
 /// it must never require editing and re-releasing the `zuqe_zapi` crate, whose
 /// `ZQ_ABI_VERSION` says what a build *is*, not what a host *accepts*.
 ///
-/// ABI is append-only: `ZqApi` grows at the end, so an extension built against
-/// an older ABI reads a prefix of the table this host fills, and keeps working
-/// unchanged.
-pub const ZQ_ABI_MIN: u16 = 2;
+/// `ZqApi` is append-only, so an extension built against an older ABI reads a
+/// prefix of the table this host fills and keeps working unchanged. That holds
+/// only while the shared structs stay append-only too: ABI 4 removed
+/// `ZqClassDef.has_instance`, so an older `ZqClassDef` cannot be read at the
+/// same offsets and the window starts at 4.
+pub const ZQ_ABI_MIN: u16 = 4;
 
 /// The oldest extension API tier this host still implements.
 ///
@@ -609,6 +614,7 @@ fn zapi_class_ctor_fn(
         argv: args.as_ptr(),
         argc: args.len(),
         magic: 0,
+        flags: zuqe_zapi::ffi::ZQ_CALL_FLAG_CONSTRUCTOR,
     };
 
     let env = ctx as *mut ScopedContext as ZqRawCtx;
@@ -623,6 +629,49 @@ fn zapi_class_ctor_fn(
         Ok(value)
     } else {
         Ok(JSValue::from(instance))
+    }
+}
+
+/// `ClassDef.call` bridge: run a zapi class's `instance_call` body.
+///
+/// The engine reaches this path when an instance is invoked as a function
+/// (`obj(...)`); instances are not constructors, so `flags` is normally clear.
+fn zapi_instance_call_fn(
+    ctx: &mut ScopedContext,
+    func_obj: JSValue,
+    this_val: JSValue,
+    args: &[JSValue],
+    flags: i32,
+) -> crate::JSResult {
+    let Some(obj) = func_obj.as_object() else {
+        return Err(ctx.throw_type_error("call target is not an object"));
+    };
+    let class_id = obj.class_id();
+    let Some(def_ptr) = ctx.rt().zapi_def(class_id) else {
+        return Err(ctx.throw_type_error("not a zapi class"));
+    };
+    if def_ptr.is_null() {
+        return Err(ctx.throw_type_error("not a zapi class"));
+    }
+    let Some(body) = unsafe { &*def_ptr }.instance_call else {
+        return Err(ctx.throw_type_error("instance is not callable"));
+    };
+
+    let args_raw: Vec<ZqRawValue> = args.iter().map(|v| v.0).collect();
+    let mut info = ZqCallInfoS {
+        target: func_obj.0,
+        this: this_val.0,
+        argv: args_raw.as_ptr(),
+        argc: args_raw.len(),
+        magic: 0,
+        flags,
+    };
+    let env = ctx as *mut ScopedContext as ZqRawCtx;
+    let result = unsafe { body(env, &mut info) };
+    if result == ZQ_API_TABLE.const_values[ZQ_CONST_VALUE_SLOT_EXCEPTION] {
+        Err(-1)
+    } else {
+        Ok(JSValue(result, PhantomData))
     }
 }
 
@@ -801,6 +850,11 @@ unsafe extern "C" fn zapi_register_class(env: ZqRawCtx, class_def: *const ZqClas
                 unsafe { fin(std::ptr::null_mut(), payload_opaque) };
             }
         });
+    }
+    if def.instance_call.is_some() {
+        // The engine's `ClassDef.call` is the instance [[Call]] hook; `func_obj`
+        // carries the class id the trampoline dispatches on.
+        cd = cd.on_call(zapi_instance_call_fn);
     }
 
     let class_id = match ctx.rt_mut().register_class_def(cd, class_def) {
@@ -1315,6 +1369,12 @@ struct ZapiFetcher {
     opaque: *mut c_void,
     trace_fn: Option<zuqe_zapi::ffi::ZqGcTraceFn>,
     drop_fn: ZqDropFn,
+    /// Custom `return(value)` handling; `None` behaves like the plain API.
+    return_fn: Option<zuqe_zapi::ffi::ZqAsyncIterReturnFn>,
+    /// Set by `return()`. `try_fetch` must not reach into `opaque` after that:
+    /// a `next()` promise in flight holds its own `Rc` clone, so the host data
+    /// can outlive the iterator's retirement by a tick.
+    closed: AtomicBool,
 }
 
 unsafe impl Send for ZapiFetcher {}
@@ -1333,11 +1393,26 @@ impl GcTrace for ZapiFetcher {
     }
 }
 
+impl Drop for ZapiFetcher {
+    /// Releases the host iterator exactly once, when the last `Rc` goes away —
+    /// either the payload (GC or `return()`) or an in-flight `next()` promise.
+    fn drop(&mut self) {
+        if !self.opaque.is_null() {
+            unsafe { (self.drop_fn)(self.opaque) };
+            self.opaque = std::ptr::null_mut();
+        }
+    }
+}
+
 impl crate::builtins::iterator::AsyncIteratorFetcher for ZapiFetcher {
     fn try_fetch(
         &self,
         ctx: &mut ScopedContext,
     ) -> Result<crate::builtins::iterator::IterFetchStatus, i32> {
+        if self.closed.load(Ordering::Acquire) {
+            return Ok(crate::builtins::iterator::IterFetchStatus::Done);
+        }
+
         let env = ctx as *mut ScopedContext as ZqRawCtx;
         let mut val = 0u64;
         let code = unsafe { (self.fetch_fn)(env, self.opaque, &mut val) };
@@ -1353,8 +1428,35 @@ impl crate::builtins::iterator::AsyncIteratorFetcher for ZapiFetcher {
         }
     }
 
+    /// Retires the iterator without touching the host data: `Drop` owns that.
+    /// Calling this twice (or after GC took the payload) is harmless.
     fn close(&self) {
-        unsafe { (self.drop_fn)(self.opaque) };
+        self.closed.store(true, Ordering::Release);
+    }
+
+    fn on_return(
+        &self,
+        ctx: &mut ScopedContext,
+        value: JSValue,
+    ) -> Result<Option<crate::builtins::promise::Promise>, i32> {
+        let Some(f) = self.return_fn else {
+            return Ok(None);
+        };
+        if self.closed.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+
+        let env = ctx as *mut ScopedContext as ZqRawCtx;
+        let mut raw = ZQ_API_TABLE.const_values[ZQ_CONST_VALUE_SLOT_UNDEFINED];
+        let code = unsafe { f(env, self.opaque, value.0, &mut raw) };
+
+        match code {
+            0 => Ok(None),
+            1 => crate::builtins::promise::Promise::try_from(JSValue(raw, PhantomData))
+                .map(Some)
+                .map_err(|_| ctx.throw_type_error("return() hook must produce a Promise")),
+            _ => Err(-1),
+        }
     }
 }
 
@@ -1365,6 +1467,28 @@ unsafe extern "C" fn zapi_new_async_iterator(
     drop_fn: ZqDropFn,
     opaque: *mut c_void,
 ) -> ZqRawValue {
+    unsafe { new_async_iterator(env, fetch_fn, trace_fn, drop_fn, None, opaque) }
+}
+
+unsafe extern "C" fn zapi_new_async_iterator_ex(
+    env: ZqRawCtx,
+    fetch_fn: zuqe_zapi::ffi::ZqAsyncIterFetchFn,
+    trace_fn: Option<ZqGcTraceFn>,
+    drop_fn: ZqDropFn,
+    return_fn: Option<zuqe_zapi::ffi::ZqAsyncIterReturnFn>,
+    opaque: *mut c_void,
+) -> ZqRawValue {
+    unsafe { new_async_iterator(env, fetch_fn, trace_fn, drop_fn, return_fn, opaque) }
+}
+
+unsafe fn new_async_iterator(
+    env: ZqRawCtx,
+    fetch_fn: zuqe_zapi::ffi::ZqAsyncIterFetchFn,
+    trace_fn: Option<ZqGcTraceFn>,
+    drop_fn: ZqDropFn,
+    return_fn: Option<zuqe_zapi::ffi::ZqAsyncIterReturnFn>,
+    opaque: *mut c_void,
+) -> ZqRawValue {
     let ctx = unsafe { ctx_from_env(env) };
 
     let fetcher = ZapiFetcher {
@@ -1372,6 +1496,8 @@ unsafe extern "C" fn zapi_new_async_iterator(
         opaque,
         trace_fn,
         drop_fn,
+        return_fn,
+        closed: AtomicBool::new(false),
     };
 
     // ZapiFetcher implements GcTrace (see impl above), so AsyncIterPayload
@@ -2043,6 +2169,7 @@ unsafe extern "C" fn zapi_new_object_with_proto(env: ZqRawCtx, proto: ZqRawValue
 pub(crate) static ZQ_API_TABLE: LazyLock<Box<ZqApi>> = LazyLock::new(new_zapi);
 
 /// 构造 host 侧的 `ZqApi` 表，填充全部函数指针，返回堆分配的 Box。
+#[allow(deprecated)] // the compatibility `new_async_iterator` slot must stay filled
 pub(crate) fn new_zapi() -> Box<ZqApi> {
     Box::new(ZqApi {
         // ── constant value handles ──
@@ -2169,6 +2296,8 @@ pub(crate) fn new_zapi() -> Box<ZqApi> {
 
         // ── runtime identity ──
         get_runtime: zapi_get_runtime,
+
+        new_async_iterator_ex: zapi_new_async_iterator_ex,
     })
 }
 
@@ -2177,11 +2306,12 @@ pub(crate) fn new_zapi() -> Box<ZqApi> {
 /// `def_native_object!` linkme path) are covered in `src/class/native.rs`.
 #[cfg(test)]
 mod class_registration_tests {
-    use std::ffi::c_void;
+    use std::ffi::{c_char, c_void};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
     use gc_lite::GcTrace;
+    use zuqe_zapi::ffi::{ZqCallInfoS, ZqClassDef, ZqRawCtx, ZqRawValue};
 
     use crate::{ClassDef, JSValue, Runtime, RuntimeImpl, ScopedContext};
 
@@ -2458,12 +2588,12 @@ mod class_registration_tests {
                 finalize: None,
                 gc_trace: None,
                 call: None,
-                has_instance: None,
                 call_arity: 0,
                 proto_entries_len: 0,
                 proto_entries: std::ptr::null(),
                 static_entries_len: 0,
                 static_entries: std::ptr::null(),
+                instance_call: None,
             }
         }
 
@@ -2535,12 +2665,12 @@ mod class_registration_tests {
             finalize: Some(fin),
             gc_trace: Some(trace),
             call: None,
-            has_instance: None,
             call_arity: 0,
             proto_entries_len: 0,
             proto_entries: std::ptr::null(),
             static_entries_len: 0,
             static_entries: std::ptr::null(),
+            instance_call: None,
         }));
 
         let mut rt = Runtime::create()?;
@@ -2637,12 +2767,12 @@ mod class_registration_tests {
             finalize: Some(fin),
             gc_trace: Some(trace),
             call: None,
-            has_instance: None,
             call_arity: 0,
             proto_entries_len: 0,
             proto_entries: std::ptr::null(),
             static_entries_len: 0,
             static_entries: std::ptr::null(),
+            instance_call: None,
         }));
         let zq_ptr: *const ZqClassDef = zq;
 
@@ -2805,6 +2935,269 @@ mod class_registration_tests {
         }
 
         assert_eq!(JOB_DROPPED.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    static CALL_COUNT: AtomicUsize = AtomicUsize::new(0);
+    static CALL_FLAGS: AtomicU32 = AtomicU32::new(0);
+
+    unsafe extern "C" fn test_instance_call(_env: ZqRawCtx, info: *mut ZqCallInfoS) -> ZqRawValue {
+        CALL_COUNT.fetch_add(1, Ordering::SeqCst);
+        CALL_FLAGS.store(unsafe { (*info).flags } as u32, Ordering::SeqCst);
+        unsafe { (*info).this }
+    }
+
+    /// `instance_call` is the instance [[Call]] hook: a plain `obj(...)` reaches
+    /// it, the instance becomes `is_callable()`, and `flags` is not the `new` bit.
+    #[test]
+    fn instance_call_hook_runs_when_instance_is_called() -> Result<(), i32> {
+        let _lock = REG_LOCK.lock().unwrap();
+        CALL_COUNT.store(0, Ordering::SeqCst);
+        CALL_FLAGS.store(0, Ordering::SeqCst);
+
+        let zq = Box::leak(Box::new(ZqClassDef {
+            name: c"CallableTest".as_ptr() as *const c_char,
+            parent_class: std::ptr::null(),
+            finalize: None,
+            gc_trace: None,
+            call: None,
+            call_arity: 0,
+            proto_entries_len: 0,
+            proto_entries: std::ptr::null(),
+            static_entries_len: 0,
+            static_entries: std::ptr::null(),
+            instance_call: Some(test_instance_call),
+        }));
+
+        let mut rt = Runtime::create()?;
+        let mut ctx = rt.create_context(ScopedContext::ECMA_CONTEXT_SETUP)?;
+        let class_id = ctx.with_new_scope(|cx| unsafe {
+            super::zapi_register_class(cx as *mut ScopedContext as ZqRawCtx, zq)
+        });
+        assert!(class_id >= 0, "class registration failed");
+
+        ctx.with_root_scope(|mut scope| {
+            let env = &mut scope as *mut ScopedContext as ZqRawCtx;
+            let raw = unsafe { super::zapi_new_instance(env, zq, std::ptr::null_mut()) };
+            let Some(obj) = JSValue(raw, std::marker::PhantomData).as_object() else {
+                panic!("instance creation failed");
+            };
+            assert!(
+                obj.is_callable(),
+                "an `instance_call` class instance must be callable"
+            );
+
+            let ret = obj.call(&mut scope, JSValue::UNDEFINED, &[JSValue::from(7.0)])?;
+            assert!(ret.is_undefined(), "hook returns `this`, undefined here");
+            Ok::<(), i32>(())
+        })?;
+
+        assert_eq!(CALL_COUNT.load(Ordering::SeqCst), 1, "hook must run once");
+        assert_eq!(
+            CALL_FLAGS.load(Ordering::SeqCst) & zuqe_zapi::ffi::ZQ_CALL_FLAG_CONSTRUCTOR as u32,
+            0,
+            "a plain call must not carry the constructor flag"
+        );
+        Ok(())
+    }
+}
+
+/// Async-iterator lifecycle: `return()` retires the iterator without touching
+/// the host data, and the host `drop_fn` fires exactly once when the last
+/// reference goes away — including when GC, not `return()`, is what dropped it.
+#[cfg(test)]
+mod async_iterator_tests {
+    use std::ffi::c_void;
+    use std::rc::Rc;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use zuqe_zapi::ffi::ZQ_CONST_VALUE_SLOT_EXCEPTION;
+
+    use crate::builtins::iterator::{AsyncIteratorFetcher, IterFetchStatus};
+    use crate::{JSValue, Runtime, ScopedContext};
+
+    use super::{ZQ_API_TABLE, ZapiFetcher};
+
+    /// The three tests share process-wide counters; serialize them.
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    static FETCH_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static DROP_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static RETURN_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn test_fetch(
+        _: super::ZqRawCtx,
+        _: *mut c_void,
+        out: *mut super::ZqRawValue,
+    ) -> i32 {
+        FETCH_CALLS.fetch_add(1, Ordering::SeqCst);
+        unsafe { *out = JSValue::UNDEFINED.0 };
+        0
+    }
+
+    unsafe extern "C" fn test_drop(_: *mut c_void) {
+        DROP_CALLS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    unsafe extern "C" fn test_return(
+        env: super::ZqRawCtx,
+        _: *mut c_void,
+        value: super::ZqRawValue,
+        out: *mut super::ZqRawValue,
+    ) -> i32 {
+        RETURN_CALLS.fetch_add(1, Ordering::SeqCst);
+        let ctx = unsafe { super::ctx_from_env(env) };
+        let promise = match crate::builtins::promise::Promise::from_resolve_value(
+            ctx,
+            JSValue(value, std::marker::PhantomData),
+        ) {
+            Ok(p) => p,
+            Err(_) => return -1,
+        };
+        let value: JSValue = promise.into();
+        unsafe { *out = value.0 };
+        1
+    }
+
+    fn fetcher(return_fn: Option<zuqe_zapi::ffi::ZqAsyncIterReturnFn>) -> Rc<ZapiFetcher> {
+        Rc::new(ZapiFetcher {
+            fetch_fn: test_fetch,
+            opaque: 1 as *mut c_void,
+            trace_fn: None,
+            drop_fn: test_drop,
+            return_fn,
+            closed: AtomicBool::new(false),
+        })
+    }
+
+    #[test]
+    fn close_stops_fetch_and_drop_fires_once() -> Result<(), i32> {
+        let _lock = TEST_LOCK.lock().unwrap();
+        FETCH_CALLS.store(0, Ordering::SeqCst);
+        DROP_CALLS.store(0, Ordering::SeqCst);
+
+        let mut rt = Runtime::create()?;
+        let mut ctx = rt.create_context(|cx| {
+            ScopedContext::ECMA_CONTEXT_SETUP(cx)?;
+            Ok(())
+        })?;
+
+        ctx.with_root_scope(|mut scope| {
+            let fetcher = fetcher(None);
+
+            assert!(matches!(
+                fetcher.try_fetch(&mut scope),
+                Ok(IterFetchStatus::Value(_))
+            ));
+            assert_eq!(FETCH_CALLS.load(Ordering::SeqCst), 1);
+
+            fetcher.close();
+            assert!(matches!(
+                fetcher.try_fetch(&mut scope),
+                Ok(IterFetchStatus::Done)
+            ));
+            assert_eq!(
+                FETCH_CALLS.load(Ordering::SeqCst),
+                1,
+                "a retired iterator must not call fetch_fn"
+            );
+
+            // An in-flight `next()` job holds its own `Rc` clone: the host data
+            // must survive the retirement until that clone is gone.
+            let inflight = fetcher.clone();
+            drop(fetcher);
+            assert_eq!(DROP_CALLS.load(Ordering::SeqCst), 0);
+            drop(inflight);
+            assert_eq!(
+                DROP_CALLS.load(Ordering::SeqCst),
+                1,
+                "drop_fn must fire once"
+            );
+        });
+        Ok(())
+    }
+
+    /// GC, not `return()`, is what drops an abandoned iterator: the payload's
+    /// `Rc<ZapiFetcher>` must forward that to `drop_fn`.
+    #[test]
+    fn gc_drops_host_iterator_once() -> Result<(), i32> {
+        let _lock = TEST_LOCK.lock().unwrap();
+        FETCH_CALLS.store(0, Ordering::SeqCst);
+        DROP_CALLS.store(0, Ordering::SeqCst);
+
+        let mut rt = Runtime::create()?;
+        let mut ctx = rt.create_context(|cx| {
+            ScopedContext::ECMA_CONTEXT_SETUP(cx)?;
+            Ok(())
+        })?;
+
+        ctx.with_new_scope(|cx| {
+            let env = cx as *mut ScopedContext as super::ZqRawCtx;
+            let raw = unsafe {
+                super::zapi_new_async_iterator_ex(
+                    env,
+                    test_fetch,
+                    None,
+                    test_drop,
+                    None,
+                    1 as *mut c_void,
+                )
+            };
+            assert_ne!(
+                raw, ZQ_API_TABLE.const_values[ZQ_CONST_VALUE_SLOT_EXCEPTION],
+                "iterator creation failed"
+            );
+            assert_eq!(
+                DROP_CALLS.load(Ordering::SeqCst),
+                0,
+                "dropped during creation"
+            );
+            Ok::<(), i32>(())
+        })?;
+
+        assert_eq!(
+            DROP_CALLS.load(Ordering::SeqCst),
+            0,
+            "scope-local iterator must stay alive"
+        );
+        rt.gc_collect();
+        assert_eq!(
+            DROP_CALLS.load(Ordering::SeqCst),
+            1,
+            "GC must release the host iterator exactly once"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn custom_return_promise_replaces_the_default_result() -> Result<(), i32> {
+        let _lock = TEST_LOCK.lock().unwrap();
+        RETURN_CALLS.store(0, Ordering::SeqCst);
+
+        let mut rt = Runtime::create()?;
+        let mut ctx = rt.create_context(|cx| {
+            ScopedContext::ECMA_CONTEXT_SETUP(cx)?;
+            Ok(())
+        })?;
+
+        ctx.with_root_scope(|mut scope| {
+            let fetcher = fetcher(Some(test_return));
+
+            assert!(
+                fetcher.on_return(&mut scope, JSValue::UNDEFINED)?.is_some(),
+                "return_fn's Promise must replace the default {{value, done: true}}"
+            );
+            assert_eq!(RETURN_CALLS.load(Ordering::SeqCst), 1);
+
+            fetcher.close();
+            assert!(
+                fetcher.on_return(&mut scope, JSValue::UNDEFINED)?.is_none(),
+                "a retired iterator must not invoke the hook again"
+            );
+            assert_eq!(RETURN_CALLS.load(Ordering::SeqCst), 1);
+            Ok::<(), i32>(())
+        })?;
         Ok(())
     }
 }
