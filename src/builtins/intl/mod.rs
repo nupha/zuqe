@@ -40,11 +40,14 @@ fn js_intl_supported_values_of(ctx: &mut ScopedContext, cc: CallContext) -> JSRe
     let key = to_utf8_string(ctx, cc.arg(0))?;
     let values: &[&str] = match key.as_str() {
         "calendar" => {
-            // Only canonical ids (aliases like `gregorian` are excluded).
+            // Only canonical ids. Aliases like `gregorian` are excluded, as are
+            // the deprecated `islamic`/`islamic-rgsa` identifiers: ECMA-402
+            // requires a fallback to a concrete calendar from AvailableCalendars.
             let mut v: Vec<&str> = supported_calendars()
                 .iter()
                 .copied()
                 .filter(|c| canonicalize_calendar_id(c) == *c)
+                .filter(|c| *c != "islamic" && *c != "islamic-rgsa")
                 .collect();
             v.sort_unstable();
             let out: Vec<JSValue> = v

@@ -500,8 +500,9 @@ fn duration_sign(rec: [f64; 10]) -> i32 {
 
 /// Exact combined value at a fractional exponent (9/6/3 for the
 /// seconds/milliseconds/microseconds level): sum the remaining sub-second
-/// fields into an exact decimal string, then round once to f64.
-fn combined_fractional(rec: &[f64; 10], level_idx: usize) -> f64 {
+/// fields into an exact decimal string. Kept as a string so the formatter can
+/// round the true mathematical value instead of an `f64` approximation.
+fn combined_fractional(rec: &[f64; 10], level_idx: usize) -> String {
     // level_idx: 6=seconds(exp 9), 7=milliseconds(exp 6), 8=microseconds(exp 3).
     let exp: u32 = match level_idx {
         6 => 9,
@@ -519,9 +520,8 @@ fn combined_fractional(rec: &[f64; 10], level_idx: usize) -> f64 {
     if r < 0 {
         r = -r;
     }
-    format!("{}.{:0width$}", q, r, width = exp as usize)
-        .parse::<f64>()
-        .unwrap_or(0.0)
+    let sign = if total < 0 && q == 0 { "-" } else { "" };
+    format!("{sign}{}.{:0width$}", q, r, width = exp as usize)
 }
 
 /// PartitionDurationFormatPattern (test262 revision: no "fractional" style;
@@ -537,6 +537,7 @@ fn partition(
 
     for idx in 0..10 {
         let mut value = rec[idx];
+        let mut exact_value: Option<String> = None;
         let opts = df.units[idx];
         let mut done = false;
         let mut min_frac = 0i32;
@@ -546,7 +547,11 @@ fn partition(
         // Numeric sub-second units merge into seconds/milliseconds/
         // microseconds with truncation and fraction digit options.
         if (6..=8).contains(&idx) && df.units[idx + 1].style == UStyle::Numeric {
-            value = combined_fractional(rec, idx);
+            let exact = combined_fractional(rec, idx);
+            // Keep the f64 value as a fallback in case the exact path is not
+            // applicable (it must still represent the merged value).
+            value = exact.parse::<f64>().unwrap_or(value);
+            exact_value = Some(exact);
             min_frac = df.fractional_digits.unwrap_or(0);
             max_frac = df.fractional_digits.unwrap_or(9);
             trunc = true;
@@ -596,8 +601,15 @@ fn partition(
             )?;
             // Mirror NumberFormat.formatToParts: numeric values may split
             // into minusSign/integer/decimal/fraction parts; standalone units
-            // add a trailing unit part.
-            let nparts = super::number_format::format_parts(&nf, value)?;
+            // add a trailing unit part. Merged sub-second values are formatted
+            // from their exact decimal string so no nanosecond is lost to f64.
+            let nparts = match exact_value
+                .as_deref()
+                .and_then(|s| super::number_format::format_parts_decimal_string(&nf, s))
+            {
+                Some(parts) => parts?,
+                None => super::number_format::format_parts(&nf, value)?,
+            };
             if need_sep {
                 groups.last_mut().unwrap().push(Part {
                     typ: "literal",

@@ -55,25 +55,6 @@ pub(crate) fn js_plural_rules_constructor(ctx: &mut ScopedContext, cc: CallConte
         Some(options.objectify(ctx)?)
     };
 
-    // type: cardinal | ordinal (default cardinal), invalid -> RangeError.
-    let plural_type = {
-        let v = if let Some(o) = &obj {
-            o.get_property_str(ctx, "type")?
-        } else {
-            JSValue::UNDEFINED
-        };
-        if v.is_undefined() {
-            PluralRuleType::Cardinal
-        } else {
-            let s = to_utf8_string(ctx, v)?;
-            match s.as_str() {
-                "cardinal" => PluralRuleType::Cardinal,
-                "ordinal" => PluralRuleType::Ordinal,
-                _ => return Err(ctx.throw_range_error("Invalid type value")),
-            }
-        }
-    };
-
     let rules = IcuPluralRules::try_new(locale.clone().into(), Default::default())
         .map_err(|_| ctx.throw_range_error("Unable to load locale data"))?;
 
@@ -85,16 +66,54 @@ pub(crate) fn js_plural_rules_constructor(ctx: &mut ScopedContext, cc: CallConte
     let mut max_sig_digits = None;
     let mut notation = "standard";
     let mut compact_display = None;
+    // type: cardinal | ordinal (default cardinal), invalid -> RangeError.
+    let mut plural_type = PluralRuleType::Cardinal;
 
     if let Some(o) = &obj {
-        // localeMatcher: lookup | best fit (getter must be read for
-        // constructor-options-throwing-getters).
+        // ECMA-402 16.1.2 option read order: localeMatcher, type, notation,
+        // compactDisplay, then the digit/rounding options.
         let lm = o.get_property_str(ctx, "localeMatcher")?;
         if !lm.is_undefined() {
             let s = to_utf8_string(ctx, lm)?;
             if s != "lookup" && s != "best fit" {
                 return Err(ctx.throw_range_error("Invalid localeMatcher value"));
             }
+        }
+        let tv = o.get_property_str(ctx, "type")?;
+        if !tv.is_undefined() {
+            let s = to_utf8_string(ctx, tv)?;
+            plural_type = match s.as_str() {
+                "cardinal" => PluralRuleType::Cardinal,
+                "ordinal" => PluralRuleType::Ordinal,
+                _ => return Err(ctx.throw_range_error("Invalid type value")),
+            };
+        }
+        let nv = o.get_property_str(ctx, "notation")?;
+        if !nv.is_undefined() {
+            let s = to_utf8_string(ctx, nv)?;
+            match s.as_str() {
+                "standard" => notation = "standard",
+                "compact" => {
+                    notation = "compact";
+                    compact_display = Some("short");
+                }
+                "scientific" => notation = "scientific",
+                "engineering" => notation = "engineering",
+                _ => return Err(ctx.throw_range_error("Invalid notation value")),
+            }
+        }
+        // compactDisplay is only meaningful (and only reported) for compact.
+        let cdv = o.get_property_str(ctx, "compactDisplay")?;
+        if !cdv.is_undefined() {
+            let s = to_utf8_string(ctx, cdv)?;
+            match s.as_str() {
+                "short" => compact_display = Some("short"),
+                "long" => compact_display = Some("long"),
+                _ => return Err(ctx.throw_range_error("Invalid compactDisplay value")),
+            }
+        }
+        if notation != "compact" {
+            compact_display = None;
         }
         let v = o.get_property_str(ctx, "minimumIntegerDigits")?;
         if !v.is_undefined() {
@@ -135,33 +154,6 @@ pub(crate) fn js_plural_rules_constructor(ctx: &mut ScopedContext, cc: CallConte
                 return Err(ctx.throw_range_error("Invalid significant digits"));
             }
             max_sig_digits = Some(m as u8);
-        }
-        let v = o.get_property_str(ctx, "notation")?;
-        if !v.is_undefined() {
-            let s = to_utf8_string(ctx, v)?;
-            match s.as_str() {
-                "standard" => notation = "standard",
-                "compact" => {
-                    notation = "compact";
-                    compact_display = Some("short");
-                }
-                "scientific" => notation = "scientific",
-                "engineering" => notation = "engineering",
-                _ => return Err(ctx.throw_range_error("Invalid notation value")),
-            }
-        }
-        // compactDisplay is only meaningful (and only reported) for compact.
-        let v = o.get_property_str(ctx, "compactDisplay")?;
-        if !v.is_undefined() {
-            let s = to_utf8_string(ctx, v)?;
-            match s.as_str() {
-                "short" => compact_display = Some("short"),
-                "long" => compact_display = Some("long"),
-                _ => return Err(ctx.throw_range_error("Invalid compactDisplay value")),
-            }
-        }
-        if notation != "compact" {
-            compact_display = None;
         }
         // Read (and validate) the remaining rounding options so their getters
         // are exercised (constructor-options-throwing-getters).
@@ -225,18 +217,12 @@ pub(crate) fn js_plural_rules_constructor(ctx: &mut ScopedContext, cc: CallConte
     .map(JSValue::from)
 }
 
-fn js_plural_rules_select(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
-    let this_obj = cc
-        .this()
-        .as_object()
-        .ok_or_else(|| ctx.throw_type_error("not a PluralRules"))?;
-    let this = this_obj
-        .payload_intl_plural_rules()
-        .ok_or_else(|| ctx.throw_type_error("not a PluralRules"))?;
-    let n = cc.arg(0).to_number(ctx)?.to_f64();
-    let operands = if this.notation == "compact" && n.is_finite() && n.abs() >= 1000.0 {
-        // Compact notation selects on the scaled significand plus exponent
-        // (ECMA-402 PluralRuleSelect): 1500000 -> 1.5c6.
+/// Build CLDR plural operands for a numeric value under this formatter's
+/// notation (ECMA-402 `PluralRuleSelect`). Shared by `select` / `selectRange`.
+fn plural_operands(this: &PluralRulesData, n: f64) -> icu::plurals::PluralOperands {
+    if this.notation == "compact" && n.is_finite() && n.abs() >= 1000.0 {
+        // Compact notation selects on the scaled significand plus exponent:
+        // 1500000 -> 1.5c6.
         let mut k = 3u32;
         while n.abs() >= 10f64.powi(k as i32 + 3) && k < 15 {
             k += 3;
@@ -250,9 +236,50 @@ fn js_plural_rules_select(ctx: &mut ScopedContext, cc: CallContext) -> JSResult 
     } else {
         let d: fixed_decimal::Decimal = n.to_string().parse().unwrap_or_default();
         icu::plurals::PluralOperands::from(&d)
-    };
-    let cat = this.rules.category_for(operands);
+    }
+}
+
+fn js_plural_rules_select(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
+    let this_obj = cc
+        .this()
+        .as_object()
+        .ok_or_else(|| ctx.throw_type_error("not a PluralRules"))?;
+    let this = this_obj
+        .payload_intl_plural_rules()
+        .ok_or_else(|| ctx.throw_type_error("not a PluralRules"))?;
+    let n = cc.arg(0).to_number(ctx)?.to_f64();
+    let cat = this.rules.category_for(plural_operands(this, n));
     let s = plural_category_str(cat);
+    make_str(ctx, s.as_bytes().to_vec())
+}
+
+/// `Intl.PluralRules.prototype.selectRange ( start, end )`.
+fn js_plural_rules_select_range(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
+    let this_obj = cc
+        .this()
+        .as_object()
+        .ok_or_else(|| ctx.throw_type_error("not a PluralRules"))?;
+    let this = this_obj
+        .payload_intl_plural_rules()
+        .ok_or_else(|| ctx.throw_type_error("not a PluralRules"))?;
+    let (x, y) = (cc.arg(0), cc.arg(1));
+    if x.is_undefined() || y.is_undefined() {
+        return Err(ctx.throw_type_error("selectRange requires two arguments"));
+    }
+    let xn = x.to_number(ctx)?.to_f64();
+    let yn = y.to_number(ctx)?.to_f64();
+    if xn.is_nan() || yn.is_nan() {
+        return Err(ctx.throw_range_error("selectRange arguments must not be NaN"));
+    }
+    let xc = this.rules.category_for(plural_operands(this, xn));
+    let yc = this.rules.category_for(plural_operands(this, yn));
+    // PluralRuleSelectRange: the shared category if both operands agree,
+    // otherwise "other".
+    let s = if xc == yc {
+        plural_category_str(xc)
+    } else {
+        "other"
+    };
     make_str(ctx, s.as_bytes().to_vec())
 }
 
@@ -361,6 +388,7 @@ fn js_plural_rules_resolved_options(ctx: &mut ScopedContext, cc: CallContext) ->
 
 const js_plural_rules_proto_funcs: &[FieldDef] = &[
     FieldDef::FUNC("select", 1, js_plural_rules_select, 0),
+    FieldDef::FUNC("selectRange", 2, js_plural_rules_select_range, 0),
     FieldDef::FUNC("resolvedOptions", 0, js_plural_rules_resolved_options, 0),
     FieldDef::STR(
         "[Symbol.toStringTag]",

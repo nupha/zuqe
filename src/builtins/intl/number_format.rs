@@ -256,6 +256,8 @@ fn locale_separators(locale: &Locale) -> (char, char, bool, bool, bool) {
     match lang.as_str() {
         "de" => ('.', ',', true, false, min_group2),
         "fr" => ('\u{202f}', ',', true, false, min_group2),
+        // pt-PT groups with NBSP and uses a comma decimal separator.
+        "pt" if region == "PT" => ('\u{a0}', ',', false, false, min_group2),
         "en" | "th" | "ja" | "es" | "it" | "pt" | "nl" | "sv" | "da" | "nb" | "fi" | "ko"
         | "zh" => (',', '.', false, indian, min_group2),
         "ar" => ('٬', '٫', true, false, min_group2),
@@ -1030,9 +1032,56 @@ pub(crate) fn format_value(
         return Ok(s);
     }
 
+    // ToIntlMathematicalValue keeps numeric strings exact; render them from
+    // their decimal digits instead of collapsing through f64.
+    if let Some(parts) = exact_string_parts(this, v) {
+        let parts = parts?;
+        let mut s: String = parts.into_iter().map(|p| p.value).collect();
+        if this.numbering_system != "latn" {
+            s = translate_digits(&s, &this.numbering_system);
+        }
+        return Ok(s);
+    }
+
     // 11.1.6 FormatNumericValue: ToIntlMathematicalValue then rounding.
     let n = v.to_number(ctx)?.to_f64();
     format_f64(this, n)
+}
+
+/// Format an exact decimal string into parts. Used by `DurationFormat`, which
+/// combines sub-second fields mathematically and must not lose precision by
+/// collapsing through `f64` (e.g. `10000000 + 1/1e9`).
+pub(crate) fn format_parts_decimal_string(
+    this: &NumberFormatData,
+    s: &str,
+) -> Option<Result<Vec<NPart>, i32>> {
+    // Unit style (used by DurationFormat) only adds an affix, so the exact
+    // digit path applies; Percent needs a ×100 scaled value and is excluded.
+    if this.style == Style::Percent || !matches!(this.notation, Notation::Standard) {
+        return None;
+    }
+    let (negative, d) = parse_decimal_string(s)?;
+    Some(format_parts_exact(this, negative, d))
+}
+
+/// Format any value into parts (BigInt is a single merged part). Shared by
+/// `formatToParts` and the range methods so both honour exact numeric strings.
+pub(crate) fn format_value_parts(
+    ctx: &mut ScopedContext,
+    this: &NumberFormatData,
+    v: JSValue,
+) -> Result<Vec<NPart>, i32> {
+    if v.is_bigint() {
+        return Ok(vec![NPart {
+            typ: "integer",
+            value: format_value(ctx, this, v)?,
+        }]);
+    }
+    if let Some(parts) = exact_string_parts(this, v) {
+        return parts;
+    }
+    let n = v.to_number(ctx)?.to_f64();
+    format_parts(this, n)
 }
 
 /// Format an already-converted `f64` value (no further coercion).
@@ -1087,6 +1136,135 @@ fn digits_to_parts(this: &NumberFormatData, s: &str) -> Vec<NPart> {
         out.push(NPart { typ, value: run });
     }
     out
+}
+
+/// Parse a decimal string into an exact (negative, digits) pair without ever
+/// collapsing through `f64`. Returns `None` for non-numeric strings (callers
+/// then fall back to `ToNumber`). Exponents are supported; `Infinity` and
+/// friends are rejected so the f64 path keeps handling non-finite values.
+fn parse_decimal_string(s: &str) -> Option<(bool, Digits)> {
+    if s.is_empty() {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    let (negative, rest) = match bytes[0] {
+        b'-' => (true, &s[1..]),
+        b'+' => (false, &s[1..]),
+        _ => (false, s),
+    };
+    if rest.is_empty() {
+        return None;
+    }
+    let (mantissa, exp) = match rest.find(['e', 'E']) {
+        Some(pos) => (&rest[..pos], rest[pos + 1..].parse::<i32>().ok()?),
+        None => (rest, 0),
+    };
+    // Guard against pathological exponents allocating huge strings.
+    if !(-1000..=1000).contains(&exp) || mantissa.is_empty() {
+        return None;
+    }
+    let (int_s, frac_s) = match mantissa.find('.') {
+        Some(pos) => (&mantissa[..pos], &mantissa[pos + 1..]),
+        None => (mantissa, ""),
+    };
+    if int_s.is_empty() && frac_s.is_empty()
+        || !int_s.bytes().all(|b| b.is_ascii_digit())
+        || !frac_s.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let all = format!("{int_s}{frac_s}");
+    let point = int_s.len() as i32 + exp;
+    let (int, frac) = if point <= 0 {
+        (
+            "0".to_string(),
+            format!("{}{}", "0".repeat((-point) as usize), all),
+        )
+    } else if point as usize >= all.len() {
+        (
+            format!("{}{}", all, "0".repeat(point as usize - all.len())),
+            String::new(),
+        )
+    } else {
+        (
+            all[..point as usize].to_string(),
+            all[point as usize..].to_string(),
+        )
+    };
+    let trimmed = int.trim_start_matches('0');
+    let int = if trimmed.is_empty() {
+        "0".to_string()
+    } else {
+        trimmed.to_string()
+    };
+    Some((negative, Digits { int, frac }))
+}
+
+/// Format an exact decimal-string value for a `NumberFormat` whose options do
+/// not need `f64` (standard, decimal style). Mirrors the `Notation::Standard`
+/// branch of [`format_parts`] but starts from already-known digits.
+fn format_parts_exact(
+    this: &NumberFormatData,
+    negative: bool,
+    d: Digits,
+) -> Result<Vec<NPart>, i32> {
+    let lang = this.locale.id.language.to_string();
+    let zero = d.is_zero();
+    let d = round_magnitude_digits(
+        d,
+        this.round_pos(),
+        this.rounding_increment,
+        this.rounding_mode,
+        negative,
+    );
+    let mut eff_zero = zero;
+    let mut eff_negative = negative;
+    if d.is_zero() {
+        eff_zero = true;
+        if !zero {
+            eff_negative = false;
+        }
+    }
+    let min_int = this.min_integer_digits.max(1) as usize;
+    let int_len = d.int.len().max(min_int);
+    let trim = match this.rounding_type {
+        RoundingType::SignificantDigits => Trim::Significant {
+            min_sig: this.min_significant_digits.unwrap_or(1),
+        },
+        RoundingType::FractionDigits => Trim::Fraction {
+            min_frac: this.min_fraction_digits,
+        },
+    };
+    let group = match this.rounding_type {
+        RoundingType::SignificantDigits => this.use_grouping.groups_for(int_len, this.min_group2),
+        RoundingType::FractionDigits => this.use_grouping.groups_for(int_len, false),
+    };
+    let body = assemble_digits(
+        d.int,
+        d.frac,
+        this.min_integer_digits,
+        trim,
+        group,
+        this.grouping_sep,
+        this.grouping_indian,
+        this.decimal_sep,
+        this.strip_trailing_zeros,
+    );
+    let num_parts = digits_to_parts(this, &body);
+    finish_parts(this, &lang, negative, eff_zero, eff_negative, num_parts)
+}
+
+/// If `v` is a string carrying an exact decimal value that this formatter can
+/// render without `f64` rounding, return its parts. `None` means "use the
+/// normal ToNumber path".
+fn exact_string_parts(this: &NumberFormatData, v: JSValue) -> Option<Result<Vec<NPart>, i32>> {
+    if this.style != Style::Decimal || !matches!(this.notation, Notation::Standard) {
+        return None;
+    }
+    let s = v.as_string(false)?;
+    let s = s.content().encode_utf8(false);
+    let (negative, d) = parse_decimal_string(&s)?;
+    Some(format_parts_exact(this, negative, d))
 }
 
 /// FormatNumericToParts core. Pure (no JS effects); `format_f64` joins the
@@ -1175,7 +1353,7 @@ pub(crate) fn format_parts(this: &NumberFormatData, n: f64) -> Result<Vec<NPart>
     }
 
     // ---- numeric core (notation-dependent) -------------------------------
-    let mut num_parts: Vec<NPart> = match this.notation {
+    let num_parts: Vec<NPart> = match this.notation {
         Notation::Scientific | Notation::Engineering => {
             let engineering = matches!(this.notation, Notation::Engineering);
             let mut exp = if mag > 0.0 {
@@ -1319,6 +1497,19 @@ pub(crate) fn format_parts(this: &NumberFormatData, n: f64) -> Result<Vec<NPart>
         }
     };
 
+    finish_parts(this, &lang, negative, eff_zero, eff_negative, num_parts)
+}
+
+/// Sign, affix and assembly tail shared by [`format_parts`] (f64 input) and
+/// [`format_parts_exact`] (exact decimal-string input).
+fn finish_parts(
+    this: &NumberFormatData,
+    lang: &str,
+    negative: bool,
+    eff_zero: bool,
+    eff_negative: bool,
+    mut num_parts: Vec<NPart>,
+) -> Result<Vec<NPart>, i32> {
     // ---- sign -------------------------------------------------------------
     // Accounting locales whose negative pattern is parenthesis-based (en, ja,
     // ko, zh…) evaluate the sign on the ROUNDED value; minus-pattern locales
@@ -1431,7 +1622,7 @@ pub(crate) fn format_parts(this: &NumberFormatData, n: f64) -> Result<Vec<NPart>
             }
         } else {
             let name = unit_display_name(u, this.unit_display, singular);
-            let cjk = matches!(lang.as_str(), "ja" | "zh" | "ko" | "th" | "lo" | "my");
+            let cjk = matches!(lang, "ja" | "zh" | "ko" | "th" | "lo" | "my");
             if !cjk {
                 post.push(NPart {
                     typ: "literal",
@@ -1655,7 +1846,7 @@ fn kilometer_per_hour_name(
 fn currency_symbol_is_prefix(lang: &str) -> bool {
     !matches!(
         lang,
-        "de" | "fr" | "es" | "it" | "nl" | "sv" | "fi" | "pl" | "ru"
+        "de" | "fr" | "es" | "it" | "nl" | "sv" | "fi" | "pl" | "ru" | "pt"
     )
 }
 
@@ -1957,11 +2148,23 @@ fn round_magnitude(
         Some(dot) => (s[..dot].to_string(), s[dot + 1..].to_string()),
         None => (s, String::new()),
     };
-    let int_len = int.len();
-    let mut digits: Vec<u8> = int.bytes().chain(frac.bytes()).collect();
+    round_magnitude_digits(Digits { int, frac }, pos, increment, mode, negative)
+}
+
+/// Round a magnitude whose decimal digits are already known exactly (e.g. an
+/// input string that must not be collapsed through `f64`).
+fn round_magnitude_digits(
+    d: Digits,
+    pos: RoundPos,
+    increment: u32,
+    mode: RoundingMode,
+    negative: bool,
+) -> Digits {
+    let int_len = d.int.len();
+    let mut digits: Vec<u8> = d.int.bytes().chain(d.frac.bytes()).collect();
     let keep = match pos {
         RoundPos::Frac(n) => int_len + n.max(0) as usize,
-        RoundPos::Sig(n) => match digits.iter().position(|&d| d != b'0') {
+        RoundPos::Sig(n) => match digits.iter().position(|&b| b != b'0') {
             Some(first) => first + n as usize,
             // Zero has no significant digit to round at.
             None => digits.len(),
@@ -2319,18 +2522,7 @@ fn js_number_format_formatToParts(ctx: &mut ScopedContext, cc: CallContext) -> J
         .ok_or_else(|| ctx.throw_type_error("not a NumberFormat"))?;
 
     let value = cc.arg(0);
-    let nparts: Vec<NPart> = if value.is_bigint() {
-        // BigInt formatting has no part splitting; emit a single merged part.
-        let s = format_value(ctx, this, value)?;
-        vec![NPart {
-            typ: "integer",
-            value: s,
-        }]
-    } else {
-        // ToNumber must be applied exactly once (per spec step 4).
-        let n = value.to_number(ctx)?.to_f64();
-        format_parts(this, n)?
-    };
+    let nparts: Vec<NPart> = format_value_parts(ctx, this, value)?;
 
     let mut parts: Vec<JSValue> = Vec::with_capacity(nparts.len());
     for p in nparts {
@@ -2343,6 +2535,173 @@ fn js_number_format_formatToParts(ctx: &mut ScopedContext, cc: CallContext) -> J
     }
 
     values_to_array(ctx, parts)
+}
+
+// ---------------------------------------------------------------------------
+// formatRange / formatRangeToParts (ECMA-402 16.3.4 / 16.3.5)
+// ---------------------------------------------------------------------------
+
+/// A formatted part together with its range `source`.
+struct RPart {
+    typ: &'static str,
+    value: String,
+    source: &'static str,
+}
+
+/// `PartitionNumberRangePattern`: produce the parts for a numeric range.
+fn partition_number_range(
+    ctx: &mut ScopedContext,
+    this: &NumberFormatData,
+    x: JSValue,
+    y: JSValue,
+) -> Result<Vec<RPart>, i32> {
+    if x.is_undefined() || y.is_undefined() {
+        return Err(ctx.throw_type_error("formatRange requires two arguments"));
+    }
+    let xp = format_value_parts(ctx, this, x)?;
+    let yp = format_value_parts(ctx, this, y)?;
+
+    // NaN is rejected; ±Infinity is allowed (the "x > y" tests rely on it).
+    if xp.iter().any(|p| p.typ == "nan") || yp.iter().any(|p| p.typ == "nan") {
+        return Err(ctx.throw_range_error("formatRange arguments must not be NaN"));
+    }
+    let xs: String = xp.iter().map(|p| p.value.as_str()).collect();
+    let ys: String = yp.iter().map(|p| p.value.as_str()).collect();
+
+    // Equal formatted strings -> approximately sign + the shared parts.
+    if xs == ys {
+        let mut out = Vec::with_capacity(xp.len() + 1);
+        out.push(RPart {
+            typ: "approximatelySign",
+            value: "~".to_string(),
+            source: "shared",
+        });
+        out.extend(xp.into_iter().map(|p| RPart {
+            typ: p.typ,
+            value: p.value,
+            source: "shared",
+        }));
+        return Ok(out);
+    }
+
+    // Longest common prefix / suffix at part boundaries.
+    let mut p = 0usize;
+    while p < xp.len() && p < yp.len() && xp[p].typ == yp[p].typ && xp[p].value == yp[p].value {
+        p += 1;
+    }
+    let mut s = 0usize;
+    while s < xp.len() - p
+        && s < yp.len() - p
+        && xp[xp.len() - 1 - s].typ == yp[yp.len() - 1 - s].typ
+        && xp[xp.len() - 1 - s].value == yp[yp.len() - 1 - s].value
+    {
+        s += 1;
+    }
+
+    let lang = this.locale.id.language.to_string();
+    // ICU only factors out shared affixes for currency ranges; plain decimal
+    // ranges keep every part in its own range ("987,654,321–987,654,322").
+    let collapse = this.style == Style::Currency;
+    // A lone currency/sign part is redundant when repeated with a spaced
+    // pattern (en "$3 – $5", "+3 – +5"); pt-PT keeps even a single sign shared.
+    let share_prefix = collapse
+        && p > 0
+        && !(p == 1 && lang != "pt" && matches!(xp[0].typ, "currency" | "plusSign" | "minusSign"));
+    let share_suffix = collapse && s > 0;
+
+    // Range separator (CLDR pattern, ILND): the compact form is used when the
+    // affixes were factored out, otherwise the spaced form is used when a
+    // leading currency/sign would otherwise be repeated.
+    let sep = if lang == "pt" {
+        " - "
+    } else if share_prefix || share_suffix {
+        "–"
+    } else if xp
+        .first()
+        .is_some_and(|part| matches!(part.typ, "currency" | "plusSign" | "minusSign"))
+    {
+        " – "
+    } else {
+        "–"
+    };
+    let prefix_end = if share_prefix { p } else { 0 };
+    let suffix_x = xp.len() - if share_suffix { s } else { 0 };
+    let suffix_y = yp.len() - if share_suffix { s } else { 0 };
+    let y_start = if share_prefix { p } else { 0 }.min(suffix_y);
+
+    let mut out = Vec::new();
+    for part in &xp[..prefix_end] {
+        out.push(RPart {
+            typ: part.typ,
+            value: part.value.clone(),
+            source: "shared",
+        });
+    }
+    for part in &xp[prefix_end..suffix_x] {
+        out.push(RPart {
+            typ: part.typ,
+            value: part.value.clone(),
+            source: "startRange",
+        });
+    }
+    out.push(RPart {
+        typ: "literal",
+        value: sep.to_string(),
+        source: "shared",
+    });
+    for part in &yp[y_start..suffix_y] {
+        out.push(RPart {
+            typ: part.typ,
+            value: part.value.clone(),
+            source: "endRange",
+        });
+    }
+    if share_suffix {
+        for part in &xp[suffix_x..] {
+            out.push(RPart {
+                typ: part.typ,
+                value: part.value.clone(),
+                source: "shared",
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn js_number_format_format_range(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
+    let this_v = super::common::unwrap_fallback(ctx, cc.this(), &|v| is_number_format(v))?;
+    let this_obj = this_v
+        .as_object()
+        .ok_or_else(|| ctx.throw_internal_error("unreachable"))?;
+    let this = this_obj
+        .payload_intl_number_format()
+        .ok_or_else(|| ctx.throw_type_error("not a NumberFormat"))?;
+    let parts = partition_number_range(ctx, this, cc.arg(0), cc.arg(1))?;
+    let s: String = parts.into_iter().map(|p| p.value).collect();
+    make_str(ctx, s.into_bytes())
+}
+
+fn js_number_format_format_range_to_parts(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
+    let this_v = super::common::unwrap_fallback(ctx, cc.this(), &|v| is_number_format(v))?;
+    let this_obj = this_v
+        .as_object()
+        .ok_or_else(|| ctx.throw_internal_error("unreachable"))?;
+    let this = this_obj
+        .payload_intl_number_format()
+        .ok_or_else(|| ctx.throw_type_error("not a NumberFormat"))?;
+    let parts = partition_number_range(ctx, this, cc.arg(0), cc.arg(1))?;
+    let mut arr = Vec::with_capacity(parts.len());
+    for p in parts {
+        let mut obj = ctx.create_base_object()?;
+        let t = make_str(ctx, p.typ.as_bytes().to_vec())?;
+        obj.set_property_str(ctx, "type", t)?;
+        let v = make_str(ctx, p.value.into_bytes())?;
+        obj.set_property_str(ctx, "value", v)?;
+        let s = make_str(ctx, p.source.as_bytes().to_vec())?;
+        obj.set_property_str(ctx, "source", s)?;
+        arr.push(obj.into());
+    }
+    values_to_array(ctx, arr)
 }
 
 fn js_number_format_resolved_options(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
@@ -2499,6 +2858,13 @@ fn js_number_format_resolved_options(ctx: &mut ScopedContext, cc: CallContext) -
 const js_number_format_proto_funcs: &[FieldDef] = &[
     FieldDef::GETSET("format", Some(js_number_format_format_getter), None, 0),
     FieldDef::FUNC("formatToParts", 1, js_number_format_formatToParts, 0),
+    FieldDef::FUNC("formatRange", 2, js_number_format_format_range, 0),
+    FieldDef::FUNC(
+        "formatRangeToParts",
+        2,
+        js_number_format_format_range_to_parts,
+        0,
+    ),
     FieldDef::FUNC("resolvedOptions", 0, js_number_format_resolved_options, 0),
     FieldDef::STR(
         "[Symbol.toStringTag]",

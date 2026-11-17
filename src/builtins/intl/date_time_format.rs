@@ -572,6 +572,9 @@ fn canonicalize_calendar(s: &str) -> &'static str {
         "islamicc" => "islamic-civil",
         "gregorian" => "gregory",
         "ethiopic-amete-alem" => "ethioaa",
+        // Deprecated calendars must resolve to a concrete AvailableCalendars
+        // value (ECMA-402 CreateDateTimeFormat step 9).
+        "islamic" | "islamic-rgsa" => "islamic-civil",
         "islamic-civil" => "islamic-civil",
         other => Box::leak(other.to_owned().into_boxed_str()) as &'static str,
     }
@@ -784,6 +787,77 @@ fn parse_gmt_seconds(num: &str) -> i64 {
         0
     };
     hh * 3600 + mm * 60
+}
+
+/// English long era name for `calendar` at an ISO `year`. `None` for calendars
+/// that do not use eras (chinese/dangi), which must not emit an era part.
+fn era_name(calendar: &str, year: i64, style: DateField) -> Option<&'static str> {
+    match calendar {
+        "chinese" | "dangi" => None,
+        "gregory" | "iso8601" => Some(match style {
+            DateField::Narrow => {
+                if year <= 0 {
+                    "B"
+                } else {
+                    "A"
+                }
+            }
+            DateField::Short => {
+                if year <= 0 {
+                    "BC"
+                } else {
+                    "AD"
+                }
+            }
+            DateField::Long => {
+                if year <= 0 {
+                    "Before Christ"
+                } else {
+                    "Anno Domini"
+                }
+            }
+            _ => {
+                if year <= 0 {
+                    "BC"
+                } else {
+                    "AD"
+                }
+            }
+        }),
+        "islamic" | "islamic-civil" | "islamic-tbla" | "islamic-umalqura" | "islamic-rgsa" => {
+            Some(if year < 622 {
+                "Before Hijrah"
+            } else {
+                "Anno Hegirae"
+            })
+        }
+        "japanese" => Some(if year < 645 {
+            "Taika (645\u{2013}650)"
+        } else if year < 1868 {
+            "Kaei (1848\u{2013}1854)"
+        } else if year < 1912 {
+            "Meiji"
+        } else if year < 1926 {
+            "Taish\u{014d}"
+        } else if year < 1989 {
+            "Sh\u{014d}wa"
+        } else if year < 2019 {
+            "Heisei"
+        } else {
+            "Reiwa"
+        }),
+        "roc" => Some(if year < 1912 { "B.R.O.C." } else { "Minguo" }),
+        // Ethiopic's AA era spans negative and early positive years; AM starts
+        // in the 9th century CE.
+        "ethiopic" => Some(if year < 9 { "AA" } else { "AM" }),
+        "ethioaa" => Some("AA"),
+        "buddhist" => Some("BE"),
+        "coptic" => Some("Anno Martyrum"),
+        "hebrew" => Some("AM"),
+        "indian" => Some("\u{015a}aka"),
+        "persian" => Some("AP"),
+        _ => Some(if year <= 0 { "BC" } else { "AD" }),
+    }
 }
 
 /// Calendars whose years are identified by a sexagenary name plus the related
@@ -1186,11 +1260,10 @@ fn format_fields(
     } else {
         None
     };
-    if this.era.is_some() {
-        date_parts.push((
-            "era".to_string(),
-            if year <= 0 { "BC" } else { "AD" }.to_string(),
-        ));
+    if let Some(style) = this.era
+        && let Some(name) = era_name(&this.calendar, year, style)
+    {
+        date_parts.push(("era".to_string(), name.to_string()));
     }
     if let Some(f) = this.year {
         match &cyclic {

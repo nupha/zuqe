@@ -237,19 +237,16 @@ intl: [
     "Intl.NumberFormat-unified",
     "Intl.RelativeTimeFormat",
     "Intl.Segmenter",
-    # --- proposals, not yet part of a published ECMA-402 ---
-    # "Intl.Era-monthcode",
-    # "Intl.Locale-info",
-    # "Intl.NumberFormat-v3",
+    # proposals
+    "Intl.Era-monthcode",
+    "Intl.Locale-info",
+    "Intl.NumberFormat-v3",
   ]
 
 # Features excluded: stage-X proposals or not implemented by zuqe
 exclude_features:
   [
     "Temporal",
-    "Intl.Era-monthcode",
-    "Intl.Locale-info",
-    "Intl.NumberFormat-v3",
     "legacy-regexp",
     "source-phase-imports",
     "source-phase-imports-module-source",
