@@ -92,6 +92,38 @@ The macro generates:
 The macro and `NativeObject` check the class id. `payload_raw` and
 `replace_payload` are low-level. Prefer the generated type-safe methods.
 
+### Do not store the object's own `JSValue` in the payload
+
+A payload is reached only through its owning object: `user_payload_trace::<P>`
+runs when that object is traced. A payload field pointing back at the same
+object therefore adds nothing. To trace the field, the object is already marked,
+so the self-edge cannot keep anything alive. The matching write barrier is also
+a no-op: `GcHeap::bind` records only old-to-young edges, and here owner and
+child are the same node.
+
+Do not write this:
+
+```rust
+pub struct FooPayload {
+    // WRONG: a self-reference. It is never read, adds no GC reachability, and
+    // `set(ctx, this, this)` is a self-edge barrier that records nothing.
+    self_obj: WriteBarrier<JSValue>,
+    onopen: WriteBarrier<JSValue>,
+}
+
+let obj = JSFoo::new_instance(ctx, new_target, payload)?;
+let this = JSValue::from(obj);
+let mut v = this;
+if let Ok(foo) = JSFoo::payload_mut_of(&mut v) {
+    foo.self_obj.set(ctx, this, this);
+}
+```
+
+When a late callback needs the object handle, use a `JSValue` the engine already
+gives you (the `this` of a method, or the value captured as callback data), or
+reach it through another traced object such as a controller's back-pointer. Do
+not cache the instance in its own payload.
+
 ### Create instances
 
 - Inside a constructor: `Self::new_instance(ctx, cc.this(), payload)`.
