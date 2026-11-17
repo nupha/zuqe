@@ -637,14 +637,6 @@ pub fn js_atomics_wait(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     } else {
         (timeout * 1e6) as i64
     };
-    // Add scheduling slack for finite waits: under load the host thread may be
-    // delayed before it can observe a condition (e.g. test262 notify-all-on-loc
-    // expects a "long" timeout waiter to outlast the main agent's notify+store).
-    // Keep immediate (<=0) and infinite timeouts unchanged.
-    if timeout_ns > 0 && timeout_ns != i64::MAX {
-        timeout_ns = timeout_ns.saturating_add(2_000_000_000); // +2s slack
-    }
-
     // `AgentCanSuspend`: a host where the agent cannot be suspended (e.g. the
     // main host thread under test262's `CanBlockIsFalse`) throws a TypeError
     // instead of blocking.
@@ -817,15 +809,11 @@ pub fn js_atomics_wait_async(ctx: &mut ScopedContext, cc: CallContext) -> JSResu
 
     // q is already coerced via ToNumber(timeout). +0 / negative were handled
     // above (synchronous "timed-out"); here q > 0 or +Infinity.
-    let mut timeout_ns: i64 = if q.is_nan() || !q.is_finite() {
+    let timeout_ns: i64 = if q.is_nan() || !q.is_finite() {
         i64::MAX // +Infinity: wait forever (only `notify` can wake it)
     } else {
         (q.max(0.0) * 1e6) as i64
     };
-    // Add scheduling slack for finite waits (see js_atomics_wait).
-    if timeout_ns > 0 && timeout_ns != i64::MAX {
-        timeout_ns = timeout_ns.saturating_add(2_000_000_000);
-    }
 
     let (promise, tx) = Promise::create_with_channel::<&'static str>(ctx, str_val)?;
 
