@@ -13,7 +13,7 @@ use std::{
 
 use gc_lite::{GcTrace, GcTraceCtx};
 use zuqe_zapi::ffi::{
-    ZQ_BUF_ARRAY_BUFFER, ZQ_BUF_DATAVIEW, ZQ_BUF_NONE, ZQ_BUF_SHARED_ARRAY_BUFFER,
+    ZQ_ABI_VERSION, ZQ_API_VERSION, ZQ_BUF_ARRAY_BUFFER, ZQ_BUF_DATAVIEW, ZQ_BUF_NONE, ZQ_BUF_SHARED_ARRAY_BUFFER,
     ZQ_BUF_TYPED_ARRAY_BIGINT64, ZQ_BUF_TYPED_ARRAY_BIGUINT64, ZQ_BUF_TYPED_ARRAY_FLOAT16,
     ZQ_BUF_TYPED_ARRAY_FLOAT32, ZQ_BUF_TYPED_ARRAY_FLOAT64, ZQ_BUF_TYPED_ARRAY_INT8,
     ZQ_BUF_TYPED_ARRAY_INT16, ZQ_BUF_TYPED_ARRAY_INT32, ZQ_BUF_TYPED_ARRAY_UINT8,
@@ -37,15 +37,18 @@ use zuqe_zapi::ffi::{
 ///
 /// A compatibility policy of *this* engine, not part of the wire contract: an
 /// extension states which ABI it was built against, and the host decides how far
-/// back it is willing to read. Lowering support is a change to this file alone —
-/// it must never require editing and re-releasing the `zuqe_zapi` crate, whose
-/// `ZQ_ABI_VERSION` says what a build *is*, not what a host *accepts*.
+/// back it is willing to read.
 ///
 /// `ZqApi` is append-only, so an extension built against an older ABI reads a
 /// prefix of the table this host fills and keeps working unchanged. That holds
 /// only while the shared structs stay append-only too: ABI 4 removed
 /// `ZqClassDef.has_instance`, so an older `ZqClassDef` cannot be read at the
 /// same offsets and the window starts at 4.
+///
+/// This value cannot go below [`zuqe_zapi::ffi::ZQ_ABI_MIN`]: below that the
+/// bindings crate no longer describes the layouts, so the host would be claiming
+/// to decode memory it has no definition for. The `const` assertions below
+/// enforce it at compile time.
 pub const ZQ_ABI_MIN: u16 = 4;
 
 /// The oldest extension API tier this host still implements.
@@ -54,6 +57,19 @@ pub const ZQ_ABI_MIN: u16 = 4;
 /// something, so raising it here is what stops a newer extension from being
 /// loaded against a host that would quietly not implement what it needs.
 pub const ZQ_API_MIN: u16 = 1;
+
+// A host may not advertise support for an ABI/API older than the bindings crate
+// can describe — it would be decoding layouts it has no definition for.
+const _: () = assert!(
+    ZQ_ABI_MIN >= zuqe_zapi::ffi::ZQ_ABI_MIN,
+    "zuqe ZQ_ABI_MIN is below the oldest ABI zuqe_zapi describes"
+);
+const _: () = assert!(
+    ZQ_API_MIN >= zuqe_zapi::ffi::ZQ_API_MIN,
+    "zuqe ZQ_API_MIN is below the oldest API tier zuqe_zapi describes"
+);
+const _: () = assert!(ZQ_ABI_MIN <= ZQ_ABI_VERSION, "empty zapi ABI window");
+const _: () = assert!(ZQ_API_MIN <= ZQ_API_VERSION, "empty zapi API window");
 
 use crate::{
     Array, Atom, ErrorKind, JS_CLASS_BIG_INT64_ARRAY, JS_CLASS_BIG_UINT64_ARRAY,
@@ -1465,16 +1481,6 @@ unsafe extern "C" fn zapi_new_async_iterator(
     fetch_fn: zuqe_zapi::ffi::ZqAsyncIterFetchFn,
     trace_fn: Option<ZqGcTraceFn>,
     drop_fn: ZqDropFn,
-    opaque: *mut c_void,
-) -> ZqRawValue {
-    unsafe { new_async_iterator(env, fetch_fn, trace_fn, drop_fn, None, opaque) }
-}
-
-unsafe extern "C" fn zapi_new_async_iterator_ex(
-    env: ZqRawCtx,
-    fetch_fn: zuqe_zapi::ffi::ZqAsyncIterFetchFn,
-    trace_fn: Option<ZqGcTraceFn>,
-    drop_fn: ZqDropFn,
     return_fn: Option<zuqe_zapi::ffi::ZqAsyncIterReturnFn>,
     opaque: *mut c_void,
 ) -> ZqRawValue {
@@ -2169,7 +2175,6 @@ unsafe extern "C" fn zapi_new_object_with_proto(env: ZqRawCtx, proto: ZqRawValue
 pub(crate) static ZQ_API_TABLE: LazyLock<Box<ZqApi>> = LazyLock::new(new_zapi);
 
 /// 构造 host 侧的 `ZqApi` 表，填充全部函数指针，返回堆分配的 Box。
-#[allow(deprecated)] // the compatibility `new_async_iterator` slot must stay filled
 pub(crate) fn new_zapi() -> Box<ZqApi> {
     Box::new(ZqApi {
         // ── constant value handles ──
@@ -2254,9 +2259,6 @@ pub(crate) fn new_zapi() -> Box<ZqApi> {
         // ── promise ──
         new_promise_capability: zapi_new_promise_capability,
 
-        // ── async iterator ──
-        new_async_iterator: zapi_new_async_iterator,
-
         // ── job queue ──
         add_job: zapi_add_job,
 
@@ -2297,7 +2299,7 @@ pub(crate) fn new_zapi() -> Box<ZqApi> {
         // ── runtime identity ──
         get_runtime: zapi_get_runtime,
 
-        new_async_iterator_ex: zapi_new_async_iterator_ex,
+        new_async_iterator: zapi_new_async_iterator,
     })
 }
 
@@ -3135,7 +3137,7 @@ mod async_iterator_tests {
         ctx.with_new_scope(|cx| {
             let env = cx as *mut ScopedContext as super::ZqRawCtx;
             let raw = unsafe {
-                super::zapi_new_async_iterator_ex(
+                super::zapi_new_async_iterator(
                     env,
                     test_fetch,
                     None,

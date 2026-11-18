@@ -363,6 +363,13 @@ impl<'a> ScopedContext<'a> {
         // needs the class registered before module evaluation). The `ZqFieldDef`
         // array lives in the extension's static data and the dylib stays mapped
         // for the whole process, so names/pointers stay valid.
+        //
+        // Decode contract (ABI dispatch): everything below reads extension
+        // memory through this build's layouts, which is only sound because the
+        // gate above admitted `ext_abi` alone. If `ZQ_ABI_MIN` ever falls below
+        // `ZQ_ABI_VERSION`, each admitted ABI needs its own `ZqClassDef` decoder
+        // here — `register_class` is a process-wide table entry with no caller
+        // ABI, so a translation must happen at this point, not inside it.
         let register_class = api.register_class;
         let fields: Vec<ZqFieldDef> = md_info.exports().to_vec();
         let mut class_ids: Vec<ClassID> = Vec::new();
