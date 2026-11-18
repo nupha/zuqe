@@ -24,10 +24,15 @@ library. Authoring an extension needs none of it — it needs only the `zuqe_zap
    and calls `ScopedContext::load_zapi_extension(path)`. Without a loader every
    import of a library throws. `zjs` (`examples/zjs`) does this.
 3. `load_zapi_extension` canonicalizes the path, dlopens it once per process,
-   calls `zq_module_register`, checks the reported ABI/API versions against this
-   build's accepted window (`ZQ_ABI_MIN..=ZQ_ABI_VERSION`,
-   `ZQ_API_MIN..=ZQ_API_VERSION`), then registers the exported classes and
-   publishes each exported field in the module namespace.
+   calls `zq_module_register` with the `ZqApi` table, that table's byte size and
+   the dylib path, and receives a pointer to the extension's own `ZqModuleInfo`
+   (its first field is the packed ABI/API version, so the host can gate before
+   reading anything else). The size is the extension's layout check: a mismatch
+   returns null and is reported as an incompatible table. It checks that version
+   against this build's accepted window
+   (`ZQ_ABI_MIN..=ZQ_ABI_VERSION`, `ZQ_API_MIN..=ZQ_API_VERSION`), then
+   registers the exported classes and publishes each exported field in the
+   module namespace.
 
 Everything after that is Promise/tick/GC work covered by the other pages here:
 the library stays mapped for the process lifetime (the host holds pointers into

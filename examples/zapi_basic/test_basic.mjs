@@ -165,7 +165,7 @@ test("Counter payload label survives GC", () => {
 test("VERSION value export", () => eq(basic.VERSION, "0.1.0"));
 
 // ── 11. the module's own load path ──
-// `modulePath()` comes from the host via `ZqModuleInfo.path`; `__file__` is
+// `modulePath()` comes from the host as an argument to `zq_module_register`; `__file__` is
 // injected into the namespace. Both are derived from the same canonical path, so
 // they must read identically — a divergence means one of them leaked the Windows
 // `\\?\` prefix.

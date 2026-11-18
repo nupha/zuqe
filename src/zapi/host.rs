@@ -12,7 +12,8 @@ use libloading::Library;
 use zuqe_zapi::ffi::{
     ZQ_ABI_VERSION, ZQ_API_VERSION, ZQ_CONST_VALUE_SLOT_EXCEPTION, ZQ_FIELD_BOOL, ZQ_FIELD_CLASS,
     ZQ_FIELD_FLOAT, ZQ_FIELD_FUNC, ZQ_FIELD_GETSET, ZQ_FIELD_INT, ZQ_FIELD_STR, ZQ_FIELD_UNDEFINED,
-    ZQ_FIELD_VALUE, ZqApi, ZqBodyFn, ZqCallInfoS, ZqFieldDef, ZqModuleInfo, ZqRawCtx, ZqRawValue,
+    ZQ_FIELD_VALUE, ZqApi, ZqBodyFn, ZqCallInfoS, ZqFieldDef, ZqModuleInfo, ZqModuleRegisterFn,
+    ZqRawCtx, ZqRawValue, packed_abi_version, packed_api_version,
 };
 
 use crate::{JSValue, ModuleDef, ScopedContext, class::ClassID, function::Callback};
@@ -274,15 +275,14 @@ impl<'a> ScopedContext<'a> {
     /// Steps:
     /// 1. dlopen the library, resolve `zq_module_register`
     /// 2. Lazy-init Runtime's `ZqApi` table (created once, shared across extensions)
-    /// 3. Call `zq_module_register` → extension fills `ZqModuleInfo` (exports + init)
+    /// 3. Call `zq_module_register` → extension returns its `ZqModuleInfo`
+    ///    (exports + init)
     /// 4. Register classes declared as `ZQ_FIELD_CLASS` (ctors live in `class_slots`)
     /// 5. Return a `ModuleDef` whose exports (classes + functions + values) are
     ///    published to the module namespace at evaluation time, after the optional
     ///    module init hook runs, matching standard ESM semantics
     ///    (`import { X } from '...'` / `import * as m from '...'`).
     pub fn load_zapi_extension(&mut self, path: &std::path::Path) -> Result<ModuleDef, i32> {
-        type ZqModuleRegisterFn = unsafe extern "C" fn(api: *mut ZqApi, info: *mut ZqModuleInfo);
-
         // `canonicalize()` resolves symlinks and junctions, so a specifier that merely
         // *looks* local cannot smuggle in a remote target; on Windows it also
         // resolves a drive letter mapped to a share. The two `#[cfg(windows)]`
@@ -337,14 +337,30 @@ impl<'a> ScopedContext<'a> {
         // entry, which lives for the whole process. The extension stores this
         // pointer in its own static (`module_path()` promises `&'static str`)
         // and may read it at any later point, so it must not be freed.
-        let mut md_info = ZqModuleInfo {
-            path: ext.path.as_ptr(),
-            ..Default::default()
-        };
-        unsafe { module_register_fn(api_ptr, &mut md_info) };
+        //
+        // The extension returns a pointer to its own `ZqModuleInfo` (a static in
+        // the dylib); the host only reads it, so nothing here is host-allocated
+        // and an extension cannot write past the host's knowledge. The table
+        // size is passed explicitly: the extension refuses without dereferencing
+        // a table whose layout differs from what it was built against.
+        let info_ptr =
+            unsafe { module_register_fn(api_ptr, std::mem::size_of::<ZqApi>(), ext.path.as_ptr()) };
+        if info_ptr.is_null() {
+            return Err(self.throw_reference_error(&format!(
+                "module '{file_url}': the extension refused this host's ZqApi table layout (zq_module_register returned null)"
+            )));
+        }
+        // Read the version word before forming a `&ZqModuleInfo`: that reference
+        // requires the entire struct, and an extension built against an older
+        // ABI may have a shorter descriptor. `version` is the first field, so a
+        // single `u32` read is all it takes to gate.
+        //
+        // SAFETY: `info_ptr` is non-null (checked above) and points at the
+        // first field of the extension's descriptor, a `u32`.
+        let packed_version = unsafe { std::ptr::read(info_ptr.cast::<u32>()) };
 
         // Validate ABI compatibility
-        let ext_abi = md_info.abi_version();
+        let ext_abi = packed_abi_version(packed_version);
         if !(ZQ_ABI_MIN..=ZQ_ABI_VERSION).contains(&ext_abi) {
             return Err(self.throw_reference_error(&format!(
                 "module '{file_url}': zapi ABI version {ext_abi} mismatch (expect {ZQ_ABI_MIN} - {ZQ_ABI_VERSION})"
@@ -352,12 +368,22 @@ impl<'a> ScopedContext<'a> {
         }
 
         // Validate API capability
-        let ext_api = md_info.api_version();
+        let ext_api = packed_api_version(packed_version);
         if !(ZQ_API_MIN..=ZQ_API_VERSION).contains(&ext_api) {
             return Err(self.throw_reference_error(&format!(
                 "module '{file_url}': zapi API version {ext_api} mismatch (expect {ZQ_API_MIN} - {ZQ_API_VERSION})"
             )));
         }
+
+        // Safe to view the descriptor only now that the gate admitted this ABI.
+        //
+        // SAFETY: the descriptor lives in the mapped dylib for the process
+        // lifetime, is written once during registration (which has returned),
+        // and its ABI is one this build decodes.
+        let md_info: &ZqModuleInfo = unsafe { &*info_ptr };
+
+        // Safe to read only now, after the gate admitted this ABI.
+        let module_version = md_info.module_version_str().unwrap_or("unknown");
 
         // Pre-pass: snapshot the exports and register every CLASS field (host
         // needs the class registered before module evaluation). The `ZqFieldDef`
@@ -382,14 +408,14 @@ impl<'a> ScopedContext<'a> {
             if def.kind == ZQ_FIELD_CLASS {
                 if def.class_def.is_null() {
                     return Err(self.throw_reference_error(&format!(
-                        "zapi module '{file_url}': class export '{name}' has no class def"
+                        "zapi module '{file_url}' (version {module_version}): class export '{name}' has no class def"
                     )));
                 }
                 let env = self as *mut ScopedContext as ZqRawCtx;
                 let r = unsafe { register_class(env, def.class_def) };
                 if r < 0 {
                     return Err(self.throw_reference_error(&format!(
-                        "zapi module '{file_url}': failed to register class '{name}'"
+                        "zapi module '{file_url}' (version {module_version}): failed to register class '{name}'"
                     )));
                 }
                 class_ids.push(r as ClassID);

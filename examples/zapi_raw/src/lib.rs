@@ -536,23 +536,36 @@ static EXPORTS: &[ZqFieldDef] = &[
 
 /// The module entry point the host resolves via `lib.get("zq_module_register")`.
 ///
-/// Fills the `ZqModuleInfo` with the export manifest and stores the `ZqApi`
-/// table for the bodies above. Returns nothing (void) — a failing registration
-/// simply leaves `info` untouched and the host errors out.
+/// Stores the `ZqApi` table for the bodies above and returns this module's
+/// descriptor — a `static`, initialized once and valid for the process
+/// lifetime. The host only reads it.
 ///
 /// # Safety
-/// `api_ptr` must point to a host-constructed `ZqApi` table of the current
-/// `ZQ_ABI_VERSION`; `info_ptr` must be a writable, zero-initialized
-/// `ZqModuleInfo` owned by the host loader.
+/// `api_ptr` must point to a host-constructed `ZqApi` table; a table whose
+/// `api_size` differs from this build's `size_of::<ZqApi>()` is refused without
+/// being dereferenced.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn zq_module_register(api_ptr: *mut ZqApi, info_ptr: *mut ZqModuleInfo) {
+pub unsafe extern "C" fn zq_module_register(
+    api_ptr: *mut ZqApi,
+    api_size: usize,
+    _path: *const std::ffi::c_char,
+) -> *const ZqModuleInfo {
+    if api_size != std::mem::size_of::<ZqApi>() {
+        return std::ptr::null();
+    }
+
     API.with(|slot| slot.set(api_ptr));
 
-    let module = unsafe { &mut *info_ptr };
-    module.name = c"zapi_raw".as_ptr();
-    module.struct_size = std::mem::size_of::<ZqModuleInfo>() as u32;
-    module.version = ZQ_VERSION_PACKED;
-    module.exports = EXPORTS.as_ptr();
-    module.exports_len = EXPORTS.len();
-    module.init = Some(module_init);
+    static INFO: std::sync::OnceLock<ZqModuleInfo> = std::sync::OnceLock::new();
+    INFO.get_or_init(|| ZqModuleInfo {
+        version: ZQ_VERSION_PACKED,
+        name: c"zapi_raw".as_ptr(),
+        module_version: c"0.1.0".as_ptr(),
+        exports_len: EXPORTS.len(),
+        exports: EXPORTS.as_ptr(),
+        init: Some(module_init),
+        runtime_finalize: None,
+    }) as *const _
 }
+
+const _: ZqModuleRegisterFn = zq_module_register;
