@@ -17,7 +17,9 @@ use crate::{
         prop_str_to_atom,
     },
     gcref_wrapper,
-    module::{ExportEntry, ExportType, ImportEntry, JSModuleStatus, ModuleDependency},
+    module::{
+        ExportEntry, ExportType, ImportEntry, JSModuleStatus, ModuleDependency, url_to_abspath,
+    },
     object::{JS_PROP_C_W_E, JS_PROP_WRITABLE, Object, PayloadPtr},
     runtime::RuntimeImpl,
     value::JSValue,
@@ -325,12 +327,25 @@ impl ModuleDefImpl {
     /// The `url` property is the module's canonical name, which is always an
     /// URL (except for native modules). It is taken directly from
     /// `module_name`, so `import.meta.url === module_name` by construction.
+    ///
+    /// With the `import_meta_compat` feature, also installs the Node/Bun
+    /// conveniences `filename` and `dirname` (ECMAScript itself defines only
+    /// `url`). They name the module's filesystem path, so they exist only when
+    /// the module name really denotes one: a native module (bare name) or an
+    /// `http(s)` module leaves both absent, i.e. reading them is `undefined`.
     pub(crate) fn set_import_meta(
         &mut self,
         ctx: &mut ScopedContext,
         is_main: bool,
     ) -> Result<(), i32> {
         let name = self.module_name().to_utf8(ctx.rt());
+
+        // Only a `file:` URL denotes a local path; `url_to_abspath` returns None
+        // for every other scheme, and fails to parse for a native module's bare
+        // name, so both cases leave the compat properties undefined. Taken out
+        // of `name` before `url` consumes it, and only when the feature is on.
+        #[cfg(feature = "import_meta_compat")]
+        let file_path = Url::parse(&name).ok().and_then(|u| url_to_abspath(&u));
 
         let mut meta_obj = self.import_meta(ctx)?;
         let sval = ctx.create_string_from_utf8(name.into_bytes())?;
@@ -341,6 +356,30 @@ impl ModuleDefImpl {
             JS_PROP_C_W_E,
         )?;
         meta_obj.define_property_value_str(ctx, "main", is_main.into(), JS_PROP_C_W_E)?;
+
+        #[cfg(feature = "import_meta_compat")]
+        if let Some(path) = file_path {
+            // `dirname` matches POSIX/Node `path.dirname`: the parent
+            // directory, or `.` when the path has none.
+            let filename = path.to_string_lossy().into_owned();
+            let dirname = path
+                .parent()
+                .map_or_else(|| ".".to_string(), |p| p.to_string_lossy().into_owned());
+            let filename = ctx.create_string_from_utf8(filename.into_bytes())?;
+            let dirname = ctx.create_string_from_utf8(dirname.into_bytes())?;
+            meta_obj.define_property_value_str(
+                ctx,
+                "filename",
+                JSValue::make_string(filename),
+                JS_PROP_C_W_E,
+            )?;
+            meta_obj.define_property_value_str(
+                ctx,
+                "dirname",
+                JSValue::make_string(dirname),
+                JS_PROP_C_W_E,
+            )?;
+        }
 
         Ok(())
     }
@@ -911,5 +950,87 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod import_meta_tests {
+    use super::*;
+    use crate::Runtime;
+
+    /// The `import.meta` of a module compiled under `module_url`, as the
+    /// property names it actually carries, plus their string values.
+    fn meta_props(module_url: &str) -> Vec<(String, String)> {
+        let mut rt = Runtime::create().unwrap();
+        let mut ctx = rt
+            .create_context(ScopedContext::ECMA_CONTEXT_SETUP)
+            .unwrap();
+
+        ctx.with_root_scope(|mut cx| -> Result<Vec<(String, String)>, i32> {
+            let url = Url::parse(module_url).unwrap();
+            let atom = Atom::intern_str(&mut cx, url.as_str())?;
+            let mut md = ModuleDef::new(&mut cx, atom)?;
+            md.set_import_meta(&mut cx, true)?;
+
+            let meta = md.import_meta(&mut cx)?;
+            let mut props = Vec::new();
+            for name in ["url", "main", "filename", "dirname"] {
+                if !meta.has_own_property_str(&mut cx, name)? {
+                    continue;
+                }
+                let value = meta.get_property_str(&mut cx, name)?;
+                let text = value
+                    .to_string(&mut cx)?
+                    .content()
+                    .encode_utf8(false)
+                    .to_string();
+                props.push((name.to_string(), text));
+            }
+            Ok(props)
+        })
+        .unwrap()
+    }
+
+    /// `url` and `main` are always there; `filename`/`dirname` only with the
+    /// compat feature, and they are the module's path and its parent directory.
+    #[test]
+    fn file_module_meta_properties() {
+        let props = meta_props("file:///tmp/aike-dir/sub-dir/mod.mjs");
+        let names: Vec<&str> = props.iter().map(|(n, _)| n.as_str()).collect();
+
+        if cfg!(feature = "import_meta_compat") {
+            assert_eq!(names, ["url", "main", "filename", "dirname"]);
+            let value = |name: &str| {
+                props
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map(|(_, v)| v.clone())
+                    .unwrap()
+            };
+            assert_eq!(value("url"), "file:///tmp/aike-dir/sub-dir/mod.mjs");
+            assert_eq!(value("main"), "true");
+            assert_eq!(value("filename"), "/tmp/aike-dir/sub-dir/mod.mjs");
+            assert_eq!(value("dirname"), "/tmp/aike-dir/sub-dir");
+        } else {
+            assert_eq!(names, ["url", "main"]);
+        }
+    }
+
+    /// A non-`file:` module has no filesystem path to name, so the compat
+    /// properties stay absent even with the feature on.
+    #[test]
+    fn http_module_has_no_path_properties() {
+        let props = meta_props("https://example.com/dir/mod.mjs");
+        let names: Vec<&str> = props.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["url", "main"]);
+    }
+
+    /// A native module's name is a bare specifier, not a URL: it is not even a
+    /// path, so nothing is derived from it.
+    #[test]
+    fn native_module_name_is_not_a_path() {
+        let props = meta_props("aike-builtin:os");
+        let names: Vec<&str> = props.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["url", "main"]);
     }
 }

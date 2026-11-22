@@ -122,6 +122,13 @@ Modules can use:
 - `import.meta.url`: the module URL (`module_name`).
 - `import.meta.main`: whether this is the main module.
 
+With the engine built with the `import_meta_compat` feature, also the Node/Bun
+conveniences `import.meta.filename` and `import.meta.dirname` — the module's
+path and its parent directory. They are only present when the module name is a
+`file:` URL; an `http(s)` or native module leaves them `undefined`. Without that
+feature they do not exist at all, so portable host code resolves paths from
+`import.meta.url` (see `url_to_abspath`).
+
 Module entry points must use `EvalName::BaseUrl(path_to_url(filename)?)`.
 `EvalName::Name` gives an error (`module eval requires an URL base`).
 

@@ -110,6 +110,7 @@ Zuqe provides several Cargo features to customize the build:
 | `crossbeam_channel`  | Use `crossbeam::channel` instead of `std::sync::mpsc`                   |
 | `serde_json_support` | Enable `JSValue` ↔ `serde_json::Value` conversion                       |
 | `builtin_*`          | Individual built-in feature gates (symbol, proxy, mapset, regexp, etc.) |
+| `import_meta_compat` | `import.meta.filename`/`.dirname` (Node/Bun compat, off by default)    |
 
 ### Initialize Runtime and Context
 

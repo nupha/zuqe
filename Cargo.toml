@@ -29,6 +29,13 @@ quantum_poll = []
 persistent = []
 child_runtime = []
 
+# Node/Bun compatibility properties on `import.meta`: `filename` and `dirname`.
+# ECMAScript defines only `import.meta.url`; these two are Node 20.11 (also Bun
+# and Deno 2) conveniences, so they are strictly opt-in and never in `default`.
+# A non-`file:` module (http/https base, native module) leaves both `undefined`
+# either way, because it has no filesystem path to name.
+import_meta_compat = []
+
 builtin_proxy = []
 builtin_atomic = []
 builtin_mapset = []
