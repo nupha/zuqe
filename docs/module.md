@@ -96,9 +96,12 @@ Node/Bun convention) also:
 
 - `filename` — the module's filesystem path, when `module_name` is a `file:` URL.
 - `dirname` — its parent directory.
+- `resolve(specifier)` — resolves a module specifier relative to the module and
+  returns the resolved URL string (no module load).
 
 Only a `file:` name denotes a path, so an `http(s)` module or a native module
-leaves both properties absent (`undefined`) either way.
+leaves `filename`/`dirname` absent (`undefined`) either way. `resolve` is still
+available when the module has a URL-like name the normalizer can resolve against.
 
 Static imports wire `import.meta` for every module, not only the entry, so
 `import.meta.url` also holds inside dependency modules. The object is reached at

@@ -7,14 +7,15 @@ use gc_lite::{GcNode, GcRef, GcTrace, GcTraceCtx};
 use url::Url;
 
 use crate::{
-    JS_CLASS_BYTECODE_FUNCTION, WriteBarrier, WriteBarrierVec,
+    Callback, JS_CLASS_BYTECODE_FUNCTION, WriteBarrier, WriteBarrierVec,
     atom::Atom,
     builtins::promise::Promise,
     class::ClassExoticMethods,
     context::{ContextImpl, ScopedContext},
+    error::JSResult,
     function::{
-        BFuncPayload, DEFINE_GLOBAL_LEX_VAR, FieldDef, FunctionDef, JSVarKindEnum, VarRef,
-        prop_str_to_atom,
+        BFuncPayload, CallContext, DEFINE_GLOBAL_LEX_VAR, FieldDef, FunctionDef, JSVarKindEnum,
+        NativeFunction, VarRef, prop_str_to_atom,
     },
     gcref_wrapper,
     module::{
@@ -329,10 +330,12 @@ impl ModuleDefImpl {
     /// `module_name`, so `import.meta.url === module_name` by construction.
     ///
     /// With the `import_meta_compat` feature, also installs the Node/Bun
-    /// conveniences `filename` and `dirname` (ECMAScript itself defines only
-    /// `url`). They name the module's filesystem path, so they exist only when
-    /// the module name really denotes one: a native module (bare name) or an
-    /// `http(s)` module leaves both absent, i.e. reading them is `undefined`.
+    /// conveniences `filename`, `dirname` and `resolve` (ECMAScript itself
+    /// defines only `url`). `filename`/`dirname` name the module's filesystem
+    /// path, so they exist only when the module name really denotes one: a
+    /// native module (bare name) or an `http(s)` module leaves both absent,
+    /// i.e. reading them is `undefined`. `resolve` resolves a module specifier
+    /// relative to this module and returns the resolved URL string.
     pub(crate) fn set_import_meta(
         &mut self,
         ctx: &mut ScopedContext,
@@ -358,25 +361,43 @@ impl ModuleDefImpl {
         meta_obj.define_property_value_str(ctx, "main", is_main.into(), JS_PROP_C_W_E)?;
 
         #[cfg(feature = "import_meta_compat")]
-        if let Some(path) = file_path {
-            // `dirname` matches POSIX/Node `path.dirname`: the parent
-            // directory, or `.` when the path has none.
-            let filename = path.to_string_lossy().into_owned();
-            let dirname = path
-                .parent()
-                .map_or_else(|| ".".to_string(), |p| p.to_string_lossy().into_owned());
-            let filename = ctx.create_string_from_utf8(filename.into_bytes())?;
-            let dirname = ctx.create_string_from_utf8(dirname.into_bytes())?;
-            meta_obj.define_property_value_str(
+        {
+            if let Some(path) = file_path {
+                // `dirname` matches POSIX/Node `path.dirname`: the parent
+                // directory, or `.` when the path has none.
+                let filename = path.to_string_lossy().into_owned();
+                let dirname = path
+                    .parent()
+                    .map_or_else(|| ".".to_string(), |p| p.to_string_lossy().into_owned());
+                let filename = ctx.create_string_from_utf8(filename.into_bytes())?;
+                let dirname = ctx.create_string_from_utf8(dirname.into_bytes())?;
+                meta_obj.define_property_value_str(
+                    ctx,
+                    "filename",
+                    JSValue::make_string(filename),
+                    JS_PROP_C_W_E,
+                )?;
+                meta_obj.define_property_value_str(
+                    ctx,
+                    "dirname",
+                    JSValue::make_string(dirname),
+                    JS_PROP_C_W_E,
+                )?;
+            }
+
+            let resolve_func = NativeFunction::create(
                 ctx,
-                "filename",
-                JSValue::make_string(filename),
-                JS_PROP_C_W_E,
+                Callback::Func(js_import_meta_resolve),
+                Atom::CONST_resolve,
+                1,
+                0,
+                ctx.function_proto(),
+                Some([JSValue::from(ModuleDef::from(self.gc_ref()))].into()),
             )?;
             meta_obj.define_property_value_str(
                 ctx,
-                "dirname",
-                JSValue::make_string(dirname),
+                "resolve",
+                JSValue::from(resolve_func),
                 JS_PROP_C_W_E,
             )?;
         }
@@ -904,6 +925,46 @@ pub(crate) fn js_import_meta(ctx: &mut ScopedContext) -> Result<Object, i32> {
     Err(ctx.throw_type_error("import.meta not supported in this context"))
 }
 
+/// `import.meta.resolve(specifier)` — resolve a module specifier relative to the
+/// module whose `import.meta` owns this function. The resolved module is not
+/// loaded. This is a host-defined Node/Bun compatibility convenience, installed
+/// only with the `import_meta_compat` feature.
+#[cfg(feature = "import_meta_compat")]
+fn js_import_meta_resolve(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
+    let specifier = cc.arg(0);
+    let spec_str = specifier.to_string(ctx)?;
+    let spec_utf8 = spec_str.content().encode_utf8(false).to_string();
+
+    let Some(m) = cc.data(0).as_module() else {
+        return Err(ctx.throw_type_error("import.meta.resolve() called on invalid object"));
+    };
+
+    let base_url = m.module_name().to_utf8(ctx.rt());
+    let base = match Url::parse(&base_url) {
+        Ok(u) if matches!(u.scheme(), "file" | "http" | "https") => u,
+        _ => super::path_to_url(&base_url).map_err(|e| {
+            ctx.throw_reference_error(&format!(
+                "could not resolve module base '{}': {}",
+                base_url, e
+            ))
+        })?,
+    };
+
+    let norm_name = (ctx.rt().module_normalize_func)(ctx, &base, &spec_utf8)?;
+
+    let norm_name = if norm_name.scheme() == "file"
+        && let Some(p) = url_to_abspath(&norm_name)
+        && let Ok(canon) = std::fs::canonicalize(&p)
+    {
+        super::path_to_url(&canon.to_string_lossy()).unwrap_or(norm_name)
+    } else {
+        norm_name
+    };
+
+    let out = ctx.create_string_from_utf8(norm_name.as_str().as_bytes().to_vec())?;
+    Ok(JSValue::make_string(out))
+}
+
 #[cfg(all(test, feature = "gc_generations"))]
 mod tests {
     use super::*;
@@ -974,16 +1035,20 @@ mod import_meta_tests {
 
             let meta = md.import_meta(&mut cx)?;
             let mut props = Vec::new();
-            for name in ["url", "main", "filename", "dirname"] {
+            for name in ["url", "main", "filename", "dirname", "resolve"] {
                 if !meta.has_own_property_str(&mut cx, name)? {
                     continue;
                 }
                 let value = meta.get_property_str(&mut cx, name)?;
-                let text = value
-                    .to_string(&mut cx)?
-                    .content()
-                    .encode_utf8(false)
-                    .to_string();
+                let text = if value.is_callable() {
+                    "[function]".to_string()
+                } else {
+                    value
+                        .to_string(&mut cx)?
+                        .content()
+                        .encode_utf8(false)
+                        .to_string()
+                };
                 props.push((name.to_string(), text));
             }
             Ok(props)
@@ -991,15 +1056,16 @@ mod import_meta_tests {
         .unwrap()
     }
 
-    /// `url` and `main` are always there; `filename`/`dirname` only with the
-    /// compat feature, and they are the module's path and its parent directory.
+    /// `url` and `main` are always there; `filename`/`dirname`/`resolve` only
+    /// with the compat feature, and they are the module's path, its parent
+    /// directory, and a specifier resolver.
     #[test]
     fn file_module_meta_properties() {
         let props = meta_props("file:///tmp/aike-dir/sub-dir/mod.mjs");
         let names: Vec<&str> = props.iter().map(|(n, _)| n.as_str()).collect();
 
         if cfg!(feature = "import_meta_compat") {
-            assert_eq!(names, ["url", "main", "filename", "dirname"]);
+            assert_eq!(names, ["url", "main", "filename", "dirname", "resolve"]);
             let value = |name: &str| {
                 props
                     .iter()
@@ -1011,18 +1077,23 @@ mod import_meta_tests {
             assert_eq!(value("main"), "true");
             assert_eq!(value("filename"), "/tmp/aike-dir/sub-dir/mod.mjs");
             assert_eq!(value("dirname"), "/tmp/aike-dir/sub-dir");
+            assert_eq!(value("resolve"), "[function]");
         } else {
             assert_eq!(names, ["url", "main"]);
         }
     }
 
-    /// A non-`file:` module has no filesystem path to name, so the compat
-    /// properties stay absent even with the feature on.
+    /// A non-`file:` module has no filesystem path to name, so filename/dirname
+    /// stay absent, but resolve is still a host-defined compat convenience.
     #[test]
     fn http_module_has_no_path_properties() {
         let props = meta_props("https://example.com/dir/mod.mjs");
         let names: Vec<&str> = props.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["url", "main"]);
+        if cfg!(feature = "import_meta_compat") {
+            assert_eq!(names, ["url", "main", "resolve"]);
+        } else {
+            assert_eq!(names, ["url", "main"]);
+        }
     }
 
     /// A native module's name is a bare specifier, not a URL: it is not even a
@@ -1031,6 +1102,43 @@ mod import_meta_tests {
     fn native_module_name_is_not_a_path() {
         let props = meta_props("aike-builtin:os");
         let names: Vec<&str> = props.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["url", "main"]);
+        if cfg!(feature = "import_meta_compat") {
+            assert_eq!(names, ["url", "main", "resolve"]);
+        } else {
+            assert_eq!(names, ["url", "main"]);
+        }
+    }
+
+    #[test]
+    fn import_meta_resolve_resolves_relative_specifier() {
+        if !cfg!(feature = "import_meta_compat") {
+            return;
+        }
+
+        let mut rt = Runtime::create().unwrap();
+        let mut ctx = rt
+            .create_context(ScopedContext::ECMA_CONTEXT_SETUP)
+            .unwrap();
+        ctx.with_root_scope(|mut cx| -> Result<(), i32> {
+            let src = r#"
+                globalThis.__resolved = import.meta.resolve("./dep.js");
+            "#;
+            let url = Url::parse("file:///tmp/aike-resolve/main.mjs").unwrap();
+            cx.eval(
+                src.as_bytes(),
+                &crate::EvalName::BaseUrl(url),
+                crate::EvalType::Module,
+                crate::EvalFlags::empty(),
+            )
+            .unwrap();
+            let v = cx
+                .global_obj()
+                .get_property_str(&mut cx, "__resolved")
+                .unwrap();
+            let s = v.to_string(&mut cx)?.content().encode_utf8(false).to_string();
+            assert_eq!(s, "file:///tmp/aike-resolve/dep.js");
+            Ok(())
+        })
+        .unwrap();
     }
 }
