@@ -23,14 +23,23 @@ library. Authoring an extension needs none of it — it needs only the `zuqe_zap
 2. Install a module loader that recognizes the `.so` / `.dylib` / `.dll` suffix
    and calls `ScopedContext::load_zapi_extension(path)`. Without a loader every
    import of a library throws. `zjs` (`examples/zjs`) does this.
-3. `load_zapi_extension` canonicalizes the path, dlopens it once per process,
-   calls `zq_module_register` with the `ZqApi` table, that table's byte size and
-   the dylib path, and receives a pointer to the extension's own `ZqModuleInfo`
-   (its first field is the packed ABI/API version, so the host can gate before
-   reading anything else). The size is the extension's layout check: a mismatch
-   returns null and is reported as an incompatible table. It checks that version
-   against this build's accepted window
-   (`ZQ_ABI_MIN..=ZQ_ABI_VERSION`, `ZQ_API_MIN..=ZQ_API_VERSION`), then
+3. `load_zapi_extension` canonicalizes the path and dlopens it once per process.
+   **Before calling the extension's entry point**, it resolves the exported
+   `zq_module_abi` marker — every extension built with the current
+   `zq_module` macro carries it — and gates on the packed ABI/API version it
+   returns (`ZQ_ABI_MIN..=ZQ_ABI_VERSION`, `ZQ_API_MIN..=ZQ_API_VERSION`). An
+   extension with no marker (built before the marker existed) or with an ABI
+   outside that window is refused with a `ReferenceError` that names the
+   extension's ABI and the host's window, and is never called: its old entry
+   signature would otherwise be invoked through the current
+   `(api, api_size, path)` shape and crash inside the extension, where the host
+   cannot intercept it.
+4. The entry point runs only for an extension the gate admitted:
+   `zq_module_register` receives the `ZqApi` table, that table's byte size and
+   the dylib path, and returns a pointer to the extension's own `ZqModuleInfo`.
+   The size is the extension's layout check: a mismatch returns null and is
+   reported as an incompatible table. The descriptor carries no version of its
+   own — it is decoded as the ABI the marker declared — so the host then
    registers the exported classes and publishes each exported field in the
    module namespace.
 

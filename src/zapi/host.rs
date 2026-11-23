@@ -12,31 +12,29 @@ use libloading::Library;
 use zuqe_zapi::ffi::{
     ZQ_ABI_VERSION, ZQ_API_VERSION, ZQ_CONST_VALUE_SLOT_EXCEPTION, ZQ_FIELD_BOOL, ZQ_FIELD_CLASS,
     ZQ_FIELD_FLOAT, ZQ_FIELD_FUNC, ZQ_FIELD_GETSET, ZQ_FIELD_INT, ZQ_FIELD_STR, ZQ_FIELD_UNDEFINED,
-    ZQ_FIELD_VALUE, ZqApi, ZqBodyFn, ZqCallInfoS, ZqFieldDef, ZqModuleInfo, ZqModuleRegisterFn,
-    ZqRawCtx, ZqRawValue, packed_abi_version, packed_api_version,
+    ZQ_FIELD_VALUE, ZQ_MODULE_ABI_SYMBOL, ZQ_MODULE_REGISTER_SYMBOL, ZqApi, ZqBodyFn, ZqCallInfoS,
+    ZqFieldDef, ZqModuleInfo, ZqModuleRegisterFn, ZqRawCtx, ZqRawValue, packed_abi_version,
+    packed_api_version,
 };
 
 use crate::{JSValue, ModuleDef, ScopedContext, class::ClassID, function::Callback};
 
 use super::stub::{ZQ_ABI_MIN, ZQ_API_MIN, ZQ_API_TABLE, zq_to_js_prop_flags};
 
-/// A zapi extension dylib, loaded at most once per process and kept mapped for
-/// the whole process lifetime.
+/// A zapi extension dylib, loaded once per process and never unloaded.
 ///
-/// Raw pointers the host hands out or stores (`ZqClassDef*`, `ZqFieldDef`
-/// entries, extension function pointers, name strings, the module path) point
-/// into this mapping, so unloading it would leave dangling pointers. The same
-/// `ZqClassDef` static is shared by every runtime that imports the extension;
-/// each runtime registers it independently into its own dynamic class table.
+/// Every pointer the host stores or hands out — class defs, field entries,
+/// function pointers, name strings, the module path — points into this mapping,
+/// so unloading it would dangle them. The extension's `ZqClassDef`s are shared
+/// by every importing runtime; each registers them into its own class table.
 struct ExtLib {
     lib: Library,
-    /// Canonicalized filesystem path handed to the extension via `module_path()`.
+    /// The canonical path handed to the extension via `module_path()`.
     path: CString,
 }
 
-/// Process-level extension library cache. Keyed by canonicalized path; every
-/// dylib is `Library::new`-ed and leaked at most once. `abs_path` is already
-/// simplified by the caller.
+/// Process-level extension cache: keyed by canonical path, each dylib loaded and
+/// leaked at most once. `abs_path` is already simplified by the caller.
 fn load_ext_lib(abs_path: &Path) -> Result<&'static ExtLib, String> {
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, &'static ExtLib>>> = OnceLock::new();
 
@@ -67,7 +65,7 @@ fn load_ext_lib(abs_path: &Path) -> Result<&'static ExtLib, String> {
     let lib = unsafe { Library::new(abs_path) }
         .map_err(|e| format!("could not load library '{}': {e}", abs_path.display()))?;
 
-    // The extension's own load path, as `module_path()` and `__file__` report it.
+    // The extension's own load path, as `module_path()` reports it.
     let path = CString::new(abs_path.to_string_lossy().as_ref())
         .map_err(|e| format!("invalid extension path '{}': {e}", abs_path.display()))?;
 
@@ -91,8 +89,8 @@ pub(crate) fn push_class_fields(
             .name_str()
             .ok_or_else(|| ctx.throw_internal_error("zapi class member has no name"))?;
 
-        // Lives in the extension's static data (dylib kept mapped for the whole
-        // process), so no per-runtime copy/leak is needed.
+        // Points into the extension's static data; the dylib stays mapped for the
+        // process lifetime, so no copy is needed.
         let name: &'static str = unsafe { super::ext_str_static(name) };
         // Attribute bits come from the FFI; translate them bit-by-bit so
         // `ZQ_PROP_*` values stay decoupled from engine `JS_PROP_*` bits.
@@ -165,8 +163,8 @@ pub(crate) fn push_class_fields(
 // Thunk
 // ──────────────────────────────────────
 
-/// 通用 zapi 跳板函数：从 `cc.magic()` 读取 token，在 RuntimeImpl 的
-/// `zapi_body_registry` 中查找对应的扩展 body 及其用户 magic。
+/// Trampoline for extension function bodies: takes its token from `cc.magic()`
+/// and looks up the body and its user magic in `zapi_body_registry`.
 pub(crate) fn zapi_trampoline_fn(
     ctx: &mut ScopedContext,
     cc: crate::function::CallContext,
@@ -218,7 +216,8 @@ pub(crate) fn register_zapi_body(ctx: &mut ScopedContext, body: ZqBodyFn, magic:
     token
 }
 
-/// 同 `register_zapi_func`，但显式指定用户 magic。
+/// Register an extension function body with its user magic and return the engine
+/// callback plus the registry token.
 pub(crate) fn register_zapi_func_magic(
     ctx: &mut ScopedContext,
     body: unsafe extern "C" fn(env: ZqRawCtx, info: *mut ZqCallInfoS) -> ZqRawValue,
@@ -228,12 +227,11 @@ pub(crate) fn register_zapi_func_magic(
     (Callback::Func(zapi_trampoline_fn), token)
 }
 
-/// 将 zapi 扩展的 body FFI 入口包装为 zuqe 引擎的 `Callback`。
+/// Wrap an extension body FFI entry point as an engine `Callback`.
 ///
-/// 因为 `CallbackFn = fn(...)` 是函数指针（无法捕获环境），该宏为每次调用
-/// 生成一个独立的跳板函数，将 `body` 编译时内联到函数体中。
+/// `CallbackFn` is a plain function pointer with no environment, so the macro
+/// generates a dedicated trampoline per use and inlines `body` into it.
 ///
-/// 使用方式：
 /// ```ignore
 /// let cb = zapi_make_thunk!(my_body);
 /// ```
@@ -273,21 +271,18 @@ impl<'a> ScopedContext<'a> {
     /// `path` is the filesystem path to the `.dylib`/`.so`/`.dll` file.
     ///
     /// Steps:
-    /// 1. dlopen the library, resolve `zq_module_register`
-    /// 2. Lazy-init Runtime's `ZqApi` table (created once, shared across extensions)
-    /// 3. Call `zq_module_register` → extension returns its `ZqModuleInfo`
-    ///    (exports + init)
-    /// 4. Register classes declared as `ZQ_FIELD_CLASS` (ctors live in `class_slots`)
-    /// 5. Return a `ModuleDef` whose exports (classes + functions + values) are
-    ///    published to the module namespace at evaluation time, after the optional
-    ///    module init hook runs, matching standard ESM semantics
-    ///    (`import { X } from '...'` / `import * as m from '...'`).
+    /// 1. dlopen the library and gate on its `zq_module_abi` marker
+    /// 2. Resolve `zq_module_register` and call it with the `ZqApi` table
+    ///    (built once per process, shared across extensions)
+    /// 3. Register classes declared as `ZQ_FIELD_CLASS` (ctors live in `class_slots`)
+    /// 4. Return a `ModuleDef` whose exports (classes + functions + values) are
+    ///    published to the module namespace at evaluation time, after the
+    ///    optional init hook runs.
     pub fn load_zapi_extension(&mut self, path: &std::path::Path) -> Result<ModuleDef, i32> {
-        // `canonicalize()` resolves symlinks and junctions, so a specifier that merely
-        // *looks* local cannot smuggle in a remote target; on Windows it also
-        // resolves a drive letter mapped to a share. The two `#[cfg(windows)]`
-        // steps below reduce that to a plain local path: reject a share, drop the
-        // `\\?\` prefix. Everything after this deals in one path form.
+        // Resolve symlinks and junctions so the extension is identified by one
+        // canonical local path; on Windows this also resolves a drive letter
+        // mapped to a share. The Windows steps below reject a share and drop the
+        // `\\?\` prefix, so everything after this deals in one path form.
         let abs_path = path.canonicalize().map_err(|e| {
             self.throw_reference_error(&format!(
                 "could not resolve extension path '{}': {e}",
@@ -306,17 +301,9 @@ impl<'a> ScopedContext<'a> {
             crate::module::simplified_path(&abs_path)
         };
 
-        // dlopen-ed (and kept mapped) at most once per process, so every runtime
-        // that imports it shares the same `ZqClassDef` statics and pointers.
+        // Loaded once per process and kept mapped, so every importing runtime
+        // shares the same class defs and pointers.
         let ext = load_ext_lib(&abs_path).map_err(|e| self.throw_reference_error(&e))?;
-
-        let module_register_fn: libloading::Symbol<ZqModuleRegisterFn> =
-            unsafe { ext.lib.get(c"zq_module_register") }.map_err(|_| {
-                self.throw_reference_error(&format!(
-                    "could not find zq_module_register in '{}'",
-                    abs_path.display()
-                ))
-            })?;
 
         // Only build the URL after the library has loaded successfully.
         let file_url = crate::path_to_url(abs_path.to_str().unwrap_or("")).map_err(|_| {
@@ -326,76 +313,75 @@ impl<'a> ScopedContext<'a> {
             ))
         })?;
 
+        // ABI gate, before the entry is resolved or called. An extension built
+        // with the older `(api, info)` entry signature would read the `api_size`
+        // argument as a descriptor pointer and crash if invoked through the
+        // current shape, so the marker is checked first and a mismatch is refused
+        // cleanly. The marker is the only version declaration — `ZqModuleInfo`
+        // carries none — so the descriptor is decoded as the ABI admitted here.
+        let abi_marker: Option<unsafe extern "C" fn() -> u32> = unsafe {
+            ext.lib
+                .get::<unsafe extern "C" fn() -> u32>(ZQ_MODULE_ABI_SYMBOL)
+                .ok()
+                .map(|sym| *sym)
+        };
+        let Some(abi_marker) = abi_marker else {
+            return Err(self.throw_reference_error(&format!(
+                "module '{file_url}': the extension declares no zapi ABI marker (built against an older zuqe_zapi); refusing to load this host, which accepts zapi ABI {ZQ_ABI_MIN} - {ZQ_ABI_VERSION} / API {ZQ_API_MIN} - {ZQ_API_VERSION} — rebuild the extension with the current zuqe_zapi / zuqe_zapi_macros (`mbx build` / `make sync`)"
+            )));
+        };
+        let ext_packed_version = unsafe { abi_marker() };
+        let ext_abi = packed_abi_version(ext_packed_version);
+        if !(ZQ_ABI_MIN..=ZQ_ABI_VERSION).contains(&ext_abi) {
+            return Err(self.throw_reference_error(&format!(
+                "module '{file_url}': zapi ABI version {ext_abi} mismatch (expect {ZQ_ABI_MIN} - {ZQ_ABI_VERSION}); rebuild the extension with the current zuqe_zapi / zuqe_zapi_macros (`mbx build` / `make sync`)"
+            )));
+        }
+        let ext_api = packed_api_version(ext_packed_version);
+        if !(ZQ_API_MIN..=ZQ_API_VERSION).contains(&ext_api) {
+            return Err(self.throw_reference_error(&format!(
+                "module '{file_url}': zapi API version {ext_api} mismatch (expect {ZQ_API_MIN} - {ZQ_API_VERSION}); rebuild the extension with the current zuqe_zapi / zuqe_zapi_macros (`mbx build` / `make sync`)"
+            )));
+        }
+
+        let module_register_fn: libloading::Symbol<ZqModuleRegisterFn> =
+            unsafe { ext.lib.get(ZQ_MODULE_REGISTER_SYMBOL) }.map_err(|_| {
+                self.throw_reference_error(&format!(
+                    "could not find {ZQ_MODULE_REGISTER_SYMBOL} in '{}'",
+                    abs_path.display()
+                ))
+            })?;
+
         let api: &ZqApi = &ZQ_API_TABLE;
         let api_ptr = api as *const ZqApi as *mut ZqApi;
 
-        // Hand the extension its own load path before registration (dlopen-filename
-        // pattern): extensions locate sibling resources relative to it via
-        // `zuqe_zapi::module_path()`.
-        //
-        // Ownership: the `CString` is owned by the process-level `ExtLib` cache
-        // entry, which lives for the whole process. The extension stores this
-        // pointer in its own static (`module_path()` promises `&'static str`)
-        // and may read it at any later point, so it must not be freed.
-        //
-        // The extension returns a pointer to its own `ZqModuleInfo` (a static in
-        // the dylib); the host only reads it, so nothing here is host-allocated
-        // and an extension cannot write past the host's knowledge. The table
-        // size is passed explicitly: the extension refuses without dereferencing
-        // a table whose layout differs from what it was built against.
+        // Pass the dylib path now so the extension can locate sibling resources
+        // (`module_path()`). The `CString` lives in the `ExtLib` cache for the
+        // whole process, so the pointer it stores stays valid. The returned
+        // descriptor is a static in the dylib that the host only reads; the table
+        // size lets the extension refuse a mismatched layout without
+        // dereferencing it.
         let info_ptr =
             unsafe { module_register_fn(api_ptr, std::mem::size_of::<ZqApi>(), ext.path.as_ptr()) };
         if info_ptr.is_null() {
             return Err(self.throw_reference_error(&format!(
-                "module '{file_url}': the extension refused this host's ZqApi table layout (zq_module_register returned null)"
+                "module '{file_url}': the extension refused this host's ZqApi table layout ({ZQ_MODULE_REGISTER_SYMBOL} returned null; extension zapi ABI {ext_abi} / API {ext_api})"
             )));
         }
-        // Read the version word before forming a `&ZqModuleInfo`: that reference
-        // requires the entire struct, and an extension built against an older
-        // ABI may have a shorter descriptor. `version` is the first field, so a
-        // single `u32` read is all it takes to gate.
+
+        // The descriptor is decoded as the ABI the marker declared.
         //
-        // SAFETY: `info_ptr` is non-null (checked above) and points at the
-        // first field of the extension's descriptor, a `u32`.
-        let packed_version = unsafe { std::ptr::read(info_ptr.cast::<u32>()) };
-
-        // Validate ABI compatibility
-        let ext_abi = packed_abi_version(packed_version);
-        if !(ZQ_ABI_MIN..=ZQ_ABI_VERSION).contains(&ext_abi) {
-            return Err(self.throw_reference_error(&format!(
-                "module '{file_url}': zapi ABI version {ext_abi} mismatch (expect {ZQ_ABI_MIN} - {ZQ_ABI_VERSION})"
-            )));
-        }
-
-        // Validate API capability
-        let ext_api = packed_api_version(packed_version);
-        if !(ZQ_API_MIN..=ZQ_API_VERSION).contains(&ext_api) {
-            return Err(self.throw_reference_error(&format!(
-                "module '{file_url}': zapi API version {ext_api} mismatch (expect {ZQ_API_MIN} - {ZQ_API_VERSION})"
-            )));
-        }
-
-        // Safe to view the descriptor only now that the gate admitted this ABI.
-        //
-        // SAFETY: the descriptor lives in the mapped dylib for the process
-        // lifetime, is written once during registration (which has returned),
-        // and its ABI is one this build decodes.
+        // SAFETY: it lives in the mapped dylib, was written once during
+        // registration (which has returned), and its ABI is one this build
+        // decodes.
         let md_info: &ZqModuleInfo = unsafe { &*info_ptr };
 
-        // Safe to read only now, after the gate admitted this ABI.
         let module_version = md_info.module_version_str().unwrap_or("unknown");
 
-        // Pre-pass: snapshot the exports and register every CLASS field (host
-        // needs the class registered before module evaluation). The `ZqFieldDef`
-        // array lives in the extension's static data and the dylib stays mapped
-        // for the whole process, so names/pointers stay valid.
-        //
-        // Decode contract (ABI dispatch): everything below reads extension
-        // memory through this build's layouts, which is only sound because the
-        // gate above admitted `ext_abi` alone. If `ZQ_ABI_MIN` ever falls below
-        // `ZQ_ABI_VERSION`, each admitted ABI needs its own `ZqClassDef` decoder
-        // here — `register_class` is a process-wide table entry with no caller
-        // ABI, so a translation must happen at this point, not inside it.
+        // Pre-pass: register every CLASS export before evaluation, since a class
+        // must exist before its members are evaluated. Names and pointers stay
+        // valid because they live in the mapped dylib. Reading extension memory
+        // here is sound only because the gate admitted its ABI.
         let register_class = api.register_class;
         let fields: Vec<ZqFieldDef> = md_info.exports().to_vec();
         let mut class_ids: Vec<ClassID> = Vec::new();
@@ -425,31 +411,14 @@ impl<'a> ScopedContext<'a> {
             }
         }
 
-        // Inject `__file__` — the canonical load path as a plain string —
-        // into the module namespace (Python `__file__` semantics) unless the
-        // extension exports its own (author wins). Host-side so prebuilt
-        // extensions get it without recompiling. Same value as
-        // `zuqe_zapi::module_path()`.
-
-        // Disabled for now — may be re-enabled later. Rust-side extensions
-        // locate bundled resources via `zuqe_zapi::module_path()` instead.
-        // let inject_file = !export_names.iter().any(|n| n == "__file__");
-        // if inject_file {
-        //     export_names.push("__file__".to_string());
-        // }
-        // let module_path_str = abs_path.to_string_lossy().into_owned();
-        // let module_path_clone = module_path_str.clone();
-
         let init_ptr = md_info.init;
         let runtime_finalize = md_info.runtime_finalize;
 
-        // Module init runs at evaluation time, after the export VarRefs exist:
-        // run the extension's init hook first (module-load setup), then publish
-        // each field (function / class ctor / value / constant) to the module
-        // namespace instead of `globalThis`.
+        // Evaluation order: the export bindings exist by now; run the extension's
+        // init hook first, then publish each field into the module namespace.
         let init_fn = move |ctx: &mut ScopedContext, md: &ModuleDef| -> Result<(), i32> {
-            // Bind the extension's runtime-finalize hook to this runtime (once;
-            // deduped by pointer). It runs when the runtime is torn down.
+            // Bind the finalize hook to this runtime, deduped by pointer; it runs
+            // at teardown.
             if let Some(fin) = runtime_finalize {
                 ctx.rt_mut().zapi_register_module_finalizer(fin);
             }
@@ -475,22 +444,11 @@ impl<'a> ScopedContext<'a> {
                 set_module_export(ctx, md, name, value)?;
             }
 
-            // Disabled for now — may be re-enabled later (see `__file__`
-            // injection above, commented out).
-            // if inject_file {
-            //     // export `__file__` field
-            //     let sr = ctx
-            //         .create_string_from_utf8(module_path_clone.as_bytes().to_vec())
-            //         .map_err(|_| -1)?;
-            //     set_module_export(ctx, md, "__file__", crate::JSValue::make_string(sr))?;
-            // }
-
             Ok(())
         };
 
-        // Register under the canonical `file://` URL of the dylib (not the
-        // extension-declared module name): module resolution keys `loaded_modules`
-        // by the canonicalized URL, and dlopen is file-based — one file loaded once.
+        // Register under the dylib's canonical file:// URL, not the decorative
+        // module name: resolution keys on that URL and dlopen is per file.
         ModuleDef::create(
             self,
             file_url.as_str(),

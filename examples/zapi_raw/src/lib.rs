@@ -534,7 +534,8 @@ static EXPORTS: &[ZqFieldDef] = &[
     ZqFieldDef::func(c"boom".as_ptr(), boom, 0, 0),
 ];
 
-/// The module entry point the host resolves via `lib.get("zq_module_register")`.
+/// The module entry point the host resolves via
+/// `lib.get(ffi::ZQ_MODULE_REGISTER_SYMBOL)`.
 ///
 /// Stores the `ZqApi` table for the bodies above and returns this module's
 /// descriptor — a `static`, initialized once and valid for the process
@@ -558,7 +559,6 @@ pub unsafe extern "C" fn zq_module_register(
 
     static INFO: std::sync::OnceLock<ZqModuleInfo> = std::sync::OnceLock::new();
     INFO.get_or_init(|| ZqModuleInfo {
-        version: ZQ_VERSION_PACKED,
         name: c"zapi_raw".as_ptr(),
         module_version: c"0.1.0".as_ptr(),
         exports_len: EXPORTS.len(),
@@ -566,6 +566,15 @@ pub unsafe extern "C" fn zq_module_register(
         init: Some(module_init),
         runtime_finalize: None,
     }) as *const _
+}
+
+/// ABI marker: the packed zapi version this extension was built against (high
+/// 16 bits = ABI, low 16 = API). The host probes it before invoking
+/// `zq_module_register` and refuses extensions without a marker — or with an
+/// ABI outside its accepted window — before the entry ever runs.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zq_module_abi() -> u32 {
+    ZQ_VERSION_PACKED
 }
 
 const _: ZqModuleRegisterFn = zq_module_register;
