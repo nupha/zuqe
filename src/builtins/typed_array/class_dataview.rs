@@ -315,21 +315,23 @@ fn js_dataview_getter(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     if let Some(dv) = cc.this().as_object_DataView() {
         match cc.magic() {
             TA_GET_BUFFER => Ok(dv.array_buffer().into()),
+            // §25.3.2.3/§25.3.2.4: these getters never throw on a detached or
+            // out-of-bounds view — IsViewOutOfBounds() yields +0𝔽 instead.
             TA_GET_BYTE_LENGTH => {
-                dv.ensure_attached(ctx)?;
                 let p = dv.payload();
                 if p.is_out_of_bounds() {
-                    return Err(ctx.throw_type_error("DataView is out of bounds"));
+                    Ok(JSValue::from(0))
+                } else {
+                    Ok(JSValue::from(p.view_byte_length() as i32))
                 }
-                Ok(JSValue::from(p.view_byte_length() as i32))
             }
             TA_GET_BYTE_OFFSET => {
-                dv.ensure_attached(ctx)?;
                 let p = dv.payload();
                 if p.is_out_of_bounds() {
-                    return Err(ctx.throw_type_error("DataView is out of bounds"));
+                    Ok(JSValue::from(0))
+                } else {
+                    Ok(JSValue::from(p.byte_offset() as i32))
                 }
-                Ok(JSValue::from(p.byte_offset() as i32))
             }
             _ => unreachable!(),
         }
