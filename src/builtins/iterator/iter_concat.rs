@@ -10,12 +10,12 @@ use crate::{
     class::ClassID,
     context::ScopedContext,
     error::JSResult,
-    function::{CallContext, FieldDef},
+    function::CallContext,
     object::Object,
     value::JSValue,
 };
 
-use super::{call_iterator_next, iterator_return, make_iterator_next_result};
+use super::{call_iterator_next, iterator_close, make_iterator_next_result};
 
 /// Payload for `Iterator.concat` — lazily concatenates iterables.
 #[derive(Debug)]
@@ -25,6 +25,9 @@ pub struct IteratorConcatData {
     pub(crate) iter: Cell<Option<Object>>,
     pub(crate) next: Cell<JSValue>,
     pub(crate) running: Cell<bool>,
+    /// The closure generator has completed: it either ran to the end or
+    /// completed abruptly. Every later next()/return() yields a done result.
+    pub(crate) completed: Cell<bool>,
 }
 
 impl GcTrace for IteratorConcatData {
@@ -61,8 +64,13 @@ pub(crate) fn js_iterator_concat_class_init(
     ctx: &mut ScopedContext,
     class_id: ClassID,
 ) -> Result<(), i32> {
-    let iter_proto = ctx.iterator_proto()?;
-    ctx.init_class_proto_extends(class_id, Some(iter_proto), js_iterator_concat_proto_funcs)?;
+    // Concat results are built with %IteratorHelperPrototype% (ES §27.1.1):
+    // they share next/return and the @@toStringTag with the helper results, so
+    // the helper accessors dispatch on the payload.
+    let helper_proto = ctx
+        .class_proto(crate::JS_CLASS_ITERATOR_HELPER)
+        .ok_or_else(|| ctx.throw_internal_error("IteratorHelper proto not initialized"))?;
+    ctx.set_class_proto(class_id, helper_proto);
     Ok(())
 }
 
@@ -81,14 +89,39 @@ pub(crate) fn js_iterator_concat_next(ctx: &mut ScopedContext, cc: CallContext) 
         return Err(ctx.throw_type_error("Iterator Concat is already executing"));
     }
 
+    if cd.completed.get() {
+        return make_iterator_next_result(ctx, JSValue::UNDEFINED, true);
+    }
+
     cd.running.set(true);
 
+    let result = concat_next_impl(ctx, owner, cd);
+
+    cd.running.set(false);
+
+    if result.is_err() {
+        // The closure completed abruptly, which completes it: a later next()
+        // yields a done result without stepping the iterator again, the
+        // iterables that follow are never opened, and a later return() is not
+        // forwarded either.
+        cd.completed.set(true);
+    }
+
+    result
+}
+
+fn concat_next_impl(
+    ctx: &mut ScopedContext,
+    owner: NonNull<GcHead>,
+    cd: &IteratorConcatData,
+) -> JSResult {
     let values = &cd.values;
     let mut idx = cd.index.get();
 
-    loop {
+    let result = loop {
         if idx >= values.len() {
-            cd.running.set(false);
+            // The closure ran to its end: ReturnCompletion(undefined).
+            cd.completed.set(true);
             break make_iterator_next_result(ctx, JSValue::UNDEFINED, true);
         }
 
@@ -109,10 +142,13 @@ pub(crate) fn js_iterator_concat_next(ctx: &mut ScopedContext, cc: CallContext) 
         let cur_iter_obj = cd.iter.get().unwrap();
         let next_method = cd.next.get();
 
+        // `? IteratorStepValue(...)`: an abrupt completion from stepping is
+        // propagated as is, without closing the iterator.
         let (value, done) = call_iterator_next(ctx, cur_iter_obj, next_method)?;
 
         if !done {
-            cd.running.set(false);
+            // Suspended at the Yield: the closure is still running, so it is
+            // not completed.
             break make_iterator_next_result(ctx, value, false);
         }
 
@@ -121,7 +157,9 @@ pub(crate) fn js_iterator_concat_next(ctx: &mut ScopedContext, cc: CallContext) 
         idx = cd.index.get();
         cd.iter.set(None);
         cd.next.set(JSValue::UNDEFINED);
-    }
+    };
+
+    result
 }
 
 pub(crate) fn js_iterator_concat_return(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
@@ -138,31 +176,32 @@ pub(crate) fn js_iterator_concat_return(ctx: &mut ScopedContext, cc: CallContext
         return Err(ctx.throw_type_error("Iterator Concat is already executing"));
     }
 
+    if cd.completed.get() {
+        return make_iterator_next_result(ctx, JSValue::UNDEFINED, true);
+    }
+
     cd.running.set(true);
 
     let result = (|| -> JSResult {
-        // Close current iterator (may re-enter via recursive return())
+        // GeneratorResumeAbrupt with a return completion: the pending Yield
+        // completes abruptly, so `Return ? IteratorClose(iteratorRecord,
+        // completion)` runs. An iterator that was never stepped has no pending
+        // Yield and is not closed.
         if let Some(cur_iter) = cd.iter.get() {
-            iterator_return(ctx, cur_iter)?;
             cd.iter.set(None);
             cd.next.set(JSValue::UNDEFINED);
+            cd.index.set(cd.values.len());
+            cd.completed.set(true);
+            // The closure is completed whether or not the close succeeded.
+            iterator_close(ctx, cur_iter)?;
+        } else {
+            cd.index.set(cd.values.len());
+            cd.completed.set(true);
         }
 
-        // Skip remaining iterables
-        cd.index.set(cd.values.len());
-        make_iterator_next_result(ctx, cc.arg(0), true)
+        make_iterator_next_result(ctx, JSValue::UNDEFINED, true)
     })();
 
     cd.running.set(false);
     result
 }
-
-pub(crate) const js_iterator_concat_proto_funcs: &[FieldDef] = &[
-    FieldDef::FUNC("next", 0, js_iterator_concat_next, 0),
-    FieldDef::FUNC("return", 0, js_iterator_concat_return, 0),
-    FieldDef::STR(
-        "[Symbol.toStringTag]",
-        "Iterator Concat",
-        crate::object::JS_PROP_CONFIGURABLE,
-    ),
-];

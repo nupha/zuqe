@@ -233,6 +233,7 @@ fn js_iterator_concat(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
             iter: Cell::new(None),
             next: Cell::new(JSValue::UNDEFINED),
             running: Cell::new(false),
+            completed: Cell::new(false),
         },
     ))
     .map(JSValue::from)

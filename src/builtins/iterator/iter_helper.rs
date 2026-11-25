@@ -20,7 +20,7 @@ use crate::{
 };
 
 use super::{
-    call_iterator_next, close_with_pending_exception, iterator_return,
+    call_iterator_next, close_with_pending_exception, iterator_close, iterator_return,
     js_iterator_proto_Symbol_iterator, make_iterator_next_result,
 };
 
@@ -117,6 +117,15 @@ fn js_iterator_helper_next(ctx: &mut ScopedContext, cc: CallContext) -> JSResult
         };
     }
 
+    // Iterator.concat results share the same prototype (ES §27.1.1)
+    if this_obj.payload_iterator_concat().is_some() {
+        return if is_return {
+            super::js_iterator_concat_return(ctx, cc)
+        } else {
+            super::js_iterator_concat_next(ctx, cc)
+        };
+    }
+
     let ip = this_obj
         .payload_iterator_helper()
         .ok_or_else(|| ctx.throw_type_error("not an Iterator Helper"))?;
@@ -129,48 +138,58 @@ fn js_iterator_helper_next(ctx: &mut ScopedContext, cc: CallContext) -> JSResult
         if ip.kind == JSIteratorHelperKind::Take && !ip.source_closed.get() {
             // take limit reached but source not yet closed: close now
             // (this runs for both next() and return() calls)
-            ip.executing.set(false);
-            let close_result = iterator_return(ctx, ip.obj);
             ip.source_closed.set(true);
+            let close_result = iterator_return(ctx, ip.obj);
             close_result?;
-        }
-        if is_return {
-            return make_iterator_next_result(ctx, cc.arg(0), true);
         }
         return make_iterator_next_result(ctx, JSValue::UNDEFINED, true);
     }
 
     ip.executing.set(true);
 
-    if is_return {
-        ip.executing.set(false);
-        if !ip.source_closed.get() {
-            // For flatMap, also close the inner iterator first
+    let result = (|| -> JSResult {
+        if is_return {
+            // GeneratorResumeAbrupt: the body's close step runs once, then the
+            // generator is completed. Its result is a fresh done
+            // IteratorResult; the argument of return() is not observable.
             if ip.kind == JSIteratorHelperKind::FlatMap && ip.has_inner.get() {
-                let inner_val = ip.inner.get();
-                if let Some(inner_obj) = inner_val.as_object() {
+                // For flatMap, also close the inner iterator first
+                if let Some(inner_obj) = ip.inner.get().as_object() {
                     let _ = iterator_return(ctx, inner_obj);
                 }
             }
-            let close_result = iterator_return(ctx, ip.obj);
             ip.source_closed.set(true);
+            ip.done.set(true);
+            let close_result = iterator_close(ctx, ip.obj);
             close_result?;
+            return make_iterator_next_result(ctx, JSValue::UNDEFINED, true);
         }
-        ip.done.set(true);
-        return make_iterator_next_result(ctx, cc.arg(0), true);
-    }
 
-    let result = match ip.kind {
-        JSIteratorHelperKind::Drop => drop_next(ctx, ip),
-        JSIteratorHelperKind::Filter => filter_next(ctx, ip),
-        JSIteratorHelperKind::FlatMap => flatmap_next(ctx, this_obj, ip),
-        JSIteratorHelperKind::Map => map_next(ctx, ip),
-        JSIteratorHelperKind::Take => take_next(ctx, ip),
-        JSIteratorHelperKind::Chunks => chunks_next(ctx, ip),
-        JSIteratorHelperKind::Windows => windows_next(ctx, ip),
-    };
+        match ip.kind {
+            JSIteratorHelperKind::Drop => drop_next(ctx, ip),
+            JSIteratorHelperKind::Filter => filter_next(ctx, ip),
+            JSIteratorHelperKind::FlatMap => flatmap_next(ctx, this_obj, ip),
+            JSIteratorHelperKind::Map => map_next(ctx, ip),
+            JSIteratorHelperKind::Take => take_next(ctx, ip),
+            JSIteratorHelperKind::Chunks => chunks_next(ctx, ip),
+            JSIteratorHelperKind::Windows => windows_next(ctx, ip),
+        }
+    })();
 
     ip.executing.set(false);
+
+    if result.is_err() {
+        // The body completed abruptly, which completes the generator just like
+        // a ReturnCompletion does: a later next() yields a done result without
+        // stepping the underlying iterator again, and a later return() is not
+        // forwarded to it. Which closes already happened is decided by each
+        // path: an abrupt completion from stepping propagates through
+        // IfAbruptCompletion without a close, while IfAbruptCloseIterator
+        // closes the underlying iterator first.
+        ip.done.set(true);
+        ip.source_closed.set(true);
+    }
+
     result
 }
 
@@ -275,7 +294,17 @@ fn flatmap_next(ctx: &mut ScopedContext, owner: Object, ip: &IteratorHelperData)
         let inner_next = ip.inner_next.get();
 
         if let Some(inner_obj) = inner_val.as_object() {
-            let (iv, inner_done) = call_iterator_next(ctx, inner_obj, inner_next)?;
+            // IfAbruptCloseIterator: an abrupt completion from stepping the
+            // inner iterator closes the *underlying* iterator, never the inner
+            // one.
+            let stepped = call_iterator_next(ctx, inner_obj, inner_next);
+            let (iv, inner_done) = match stepped {
+                Ok(v) => v,
+                Err(_) => {
+                    close_with_pending_exception(ctx, ip.obj);
+                    return Err(-1);
+                }
+            };
             if !inner_done {
                 return make_iterator_next_result(ctx, iv, false);
             }

@@ -60,6 +60,23 @@ pub(crate) fn iterator_return(ctx: &mut ScopedContext, obj: Object) -> Result<()
     Ok(())
 }
 
+/// IteratorClose / GeneratorResumeAbrupt's close step: `GetMethod(iterator,
+/// "return")`, so a non-callable `return` is a TypeError rather than a call,
+/// and the result of the call must be an object. Both failures are reported
+/// *after* the close attempt has run, so the iterator is still marked closed.
+pub(crate) fn iterator_close(ctx: &mut ScopedContext, obj: Object) -> Result<(), i32> {
+    let method = obj.get_property(ctx, Atom::CONST_return)?;
+    if method.is_undefined_or_null() {
+        return Ok(());
+    }
+    method.ensure_callable(ctx)?;
+    let result = method.call(ctx, obj.into(), &[])?;
+    if !result.is_object() {
+        return Err(ctx.throw_type_error("iterator return() must return an object"));
+    }
+    Ok(())
+}
+
 pub(crate) fn limit_to_count(
     ctx: &mut ScopedContext,
     val: JSValue,
