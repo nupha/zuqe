@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 John Ray <996351336@qq.com>
 
-use std::{borrow::Cow, ops::Deref};
+use std::{borrow::Cow, ops::Deref, ptr::NonNull};
 
-use gc_lite::GcTrace;
+use gc_lite::{GcHead, GcTrace};
 
 use crate::{
-    ClassCtorDef, FieldDef, JS_CLASS_ERROR,
+    ClassCtorDef, FieldDef, JS_CLASS_ERROR, WriteBarrier,
     atom::Atom,
     builtins::iterator::iterator_to_array,
     context::{ContextPtr, ScopedContext},
@@ -17,18 +17,39 @@ use crate::{
 };
 
 /// Internal slot storage for Error objects ([[ErrorData]] / stack trace).
-#[derive(Debug, Clone, Copy, Default, GcTrace)]
+#[derive(Debug, GcTrace)]
 pub struct ErrorPayload {
     /// Implementation-defined stack trace string, or UNDEFINED if none.
-    pub stack: JSValue,
+    ///
+    /// Guarded by [`WriteBarrier`]: `build_backtrace_to` allocates a fresh
+    /// young string and writes it into an Error that may already be old (e.g.
+    /// one created with `add_backtrace = false`, stored, promoted, then given
+    /// a stack when its catch handler runs). The guard binds that old→young
+    /// edge so a minor GC cannot collect the stack out from under the Error.
+    /// The guard is not `Copy`/`Clone`, so an unbarriered write cannot compile.
+    stack: WriteBarrier<JSValue>,
 }
 
 impl ErrorPayload {
     #[inline]
     pub const fn new() -> Self {
         Self {
-            stack: JSValue::UNDEFINED,
+            stack: WriteBarrier::new(JSValue::UNDEFINED),
         }
+    }
+
+    /// Current stack value (copy; `UNDEFINED` when none).
+    #[inline]
+    pub fn stack(&self) -> JSValue {
+        self.stack.get()
+    }
+
+    /// Store the stack trace and bind the resulting edge to `owner`.
+    ///
+    /// Single write path for `stack`; `owner` is the Error node itself.
+    #[inline]
+    pub(crate) fn set_stack(&mut self, ctx: &ScopedContext, owner: NonNull<GcHead>, v: JSValue) {
+        self.stack.set_node(ctx, owner, v);
     }
 }
 
@@ -180,7 +201,7 @@ fn js_error_stack_getter(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     if obj.class_id() != JS_CLASS_ERROR {
         return Ok(JSValue::UNDEFINED);
     }
-    Ok(obj.payload_error().map_or(JSValue::UNDEFINED, |p| p.stack))
+    Ok(obj.payload_error().map_or(JSValue::UNDEFINED, |p| p.stack()))
 }
 
 fn js_error_stack_setter(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {

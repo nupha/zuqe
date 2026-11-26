@@ -343,8 +343,9 @@ impl<'c> ScopedContext<'c> {
             let stack_val = Atom::CONST_empty_string
                 .force_string(self)
                 .map_or(JSValue::UNDEFINED, JSValue::make_string);
+            let owner = err_obj.gc_node_ptr();
             if let Some(p) = err_obj.payload_error_mut() {
-                p.stack = stack_val;
+                p.set_stack(self, owner, stack_val);
             }
             self.throw_value(err_obj.into())
         } else {
@@ -555,9 +556,11 @@ impl<'c> ScopedContext<'c> {
 
         if let Some(mut obj) = target.as_object()
             && obj.class_id() == JS_CLASS_ERROR
-            && let Some(p) = obj.payload_error_mut()
         {
-            p.stack = traceback;
+            let owner = obj.gc_node_ptr();
+            if let Some(p) = obj.payload_error_mut() {
+                p.set_stack(self, owner, traceback);
+            }
         }
     }
 
@@ -631,7 +634,7 @@ pub(crate) fn is_backtrace_needed(obj: JSValue) -> bool {
         if p.class_id() != JS_CLASS_ERROR {
             false
         } else {
-            p.payload_error().is_none_or(|e| e.stack.is_undefined())
+            p.payload_error().is_none_or(|e| e.stack().is_undefined())
         }
     } else {
         false
