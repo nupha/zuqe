@@ -154,7 +154,6 @@ impl StringBuf {
                         for c in a.chain(b) {
                             w.push(c);
                         }
-                        w.shrink_to_fit();
                         *self = Self::Utf16(w);
                     }
                 }
@@ -163,7 +162,6 @@ impl StringBuf {
                     for c in s.encode_utf16() {
                         w.push(c);
                     }
-                    w.shrink_to_fit();
                 }
             }
         }
@@ -186,7 +184,7 @@ impl StringBuf {
 
             // same type
             (Self::Utf16(mut s1), Self::Utf16(s2)) => {
-                if let Err(e) = s1.try_reserve_exact(s2.len()) {
+                if let Err(e) = s1.try_reserve(s2.len()) {
                     *self = Self::Utf16(s1);
                     return Err(e);
                 } else {
@@ -195,7 +193,7 @@ impl StringBuf {
                 }
             }
             (Self::Ascii(mut s1), Self::Ascii(s2)) => {
-                if let Err(e) = s1.try_reserve_exact(s2.len()) {
+                if let Err(e) = s1.try_reserve(s2.len()) {
                     *self = Self::Ascii(s1);
                     return Err(e);
                 } else {
@@ -216,13 +214,12 @@ impl StringBuf {
                 {
                     s1.push(c);
                 }
-                s1.shrink_to_fit();
                 Self::Utf16(s1)
             }
 
             (Self::Ascii(s1), Self::Utf16(s2)) => {
                 let mut buf = Vec::<u16>::new();
-                if let Err(e) = buf.try_reserve_exact(s1.len() + s2.len()) {
+                if let Err(e) = buf.try_reserve(s1.len() + s2.len()) {
                     *self = Self::Ascii(s1); // restore original
                     return Err(e);
                 }
@@ -231,12 +228,7 @@ impl StringBuf {
                 let b = s2.as_slice()[source.buf_ranges.clone()].iter().copied();
                 buf.extend(a.chain(b));
 
-                if !buf.iter().any(|c| *c >= 0x80) {
-                    // ascii
-                    Self::Ascii(unsafe { s16_into_s8(buf) })
-                } else {
-                    Self::Utf16(buf)
-                }
+                Self::Utf16(buf)
             }
         };
 
@@ -499,7 +491,7 @@ impl StringBuf {
 
             // same type
             (Self::Utf16(mut s1), StringData::Utf16(s2)) => {
-                if let Err(e) = s1.try_reserve_exact(s2.len()) {
+                if let Err(e) = s1.try_reserve(range.len()) {
                     *self = Self::Utf16(s1);
                     return Err(e);
                 } else {
@@ -508,7 +500,7 @@ impl StringBuf {
                 }
             }
             (Self::Ascii(mut s1), StringData::Ascii(s2)) => {
-                if let Err(e) = s1.try_reserve_exact(s2.len()) {
+                if let Err(e) = s1.try_reserve(range.len()) {
                     *self = Self::Ascii(s1);
                     return Err(e);
                 } else {
@@ -518,7 +510,7 @@ impl StringBuf {
             }
 
             (Self::Utf16(mut s1), StringData::Ascii(s2)) => {
-                if let Err(e) = s1.try_reserve(s2.len()) {
+                if let Err(e) = s1.try_reserve(range.len()) {
                     *self = Self::Utf16(s1);
                     return Err(e);
                 } else {
@@ -528,7 +520,7 @@ impl StringBuf {
             }
             (Self::Ascii(s1), StringData::Utf16(s2)) => {
                 let mut buf = Vec::<u16>::new();
-                if let Err(e) = buf.try_reserve_exact(s1.len() + s2.len()) {
+                if let Err(e) = buf.try_reserve(s1.len() + range.len()) {
                     *self = Self::Ascii(s1); // restore original
                     return Err(e);
                 } else {
@@ -541,7 +533,7 @@ impl StringBuf {
 
             // static str
             (Self::Utf16(mut s1), StringData::AsciiStatic(s2)) => {
-                if let Err(e) = s1.try_reserve(s2.len()) {
+                if let Err(e) = s1.try_reserve(range.len()) {
                     *self = Self::Utf16(s1);
                     return Err(e);
                 } else {
@@ -550,7 +542,7 @@ impl StringBuf {
                 }
             }
             (Self::Ascii(mut s1), StringData::AsciiStatic(s2)) => {
-                if let Err(e) = s1.try_reserve_exact(s2.len()) {
+                if let Err(e) = s1.try_reserve(range.len()) {
                     *self = Self::Ascii(s1);
                     return Err(e);
                 } else {
