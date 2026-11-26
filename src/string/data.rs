@@ -3,8 +3,6 @@
 
 use std::{borrow::Cow, cmp::Ordering, collections::TryReserveError, ops::Range};
 
-use fallible_collections::TryCollect;
-
 use crate::{
     number::{parse_i64, parse_u32},
     string::{Utf8Stream, Utf16Stream, escape_str, is_all_chars_same},
@@ -259,41 +257,39 @@ impl StringData {
     /// create string buf from content.
     /// if range is out of content length, take the rest content till end.
     pub fn to_buf_range(&self, range: Range<usize>) -> Result<StringBuf, TryReserveError> {
-        if range.is_empty() || range.start >= self.len() {
-            Ok(StringBuf::Empty)
-        } else {
-            match self {
-                Self::Empty | Self::Ident => Ok(StringBuf::Empty),
-                Self::Ascii(s) => {
-                    let lst = s
-                        .iter()
-                        .skip(range.start)
-                        .take(range.len())
-                        .copied()
-                        .try_collect::<Vec<_>>()?;
-                    Ok(StringBuf::Ascii(lst))
-                }
-                Self::Utf16(s) => {
-                    let it = s.iter().skip(range.start).take(range.len());
-                    if it.clone().any(|c| *c >= 0x80) {
-                        // wide string
-                        let lst = it.copied().try_collect::<Vec<_>>()?;
-                        Ok(StringBuf::Utf16(lst))
-                    } else {
-                        // ascii string
-                        let lst = it.map(|c| *c as u8).try_collect::<Vec<_>>()?;
-                        Ok(StringBuf::Ascii(lst))
-                    }
-                }
-                Self::AsciiStatic(s) => {
-                    let lst = s
-                        .as_bytes()
-                        .iter()
-                        .skip(range.start)
-                        .take(range.len())
-                        .copied()
-                        .try_collect::<Vec<_>>()?;
-                    Ok(StringBuf::Ascii(lst))
+        let len = self.len();
+        if range.is_empty() || range.start >= len {
+            return Ok(StringBuf::Empty);
+        }
+        let range = range.start..std::cmp::min(range.end, len);
+        match self {
+            Self::Empty | Self::Ident => Ok(StringBuf::Empty),
+            Self::Ascii(s) => {
+                let src = &s[range];
+                let mut out = Vec::<u8>::new();
+                out.try_reserve_exact(src.len())?;
+                out.extend_from_slice(src);
+                Ok(StringBuf::Ascii(out))
+            }
+            Self::AsciiStatic(s) => {
+                let src = &s.as_bytes()[range];
+                let mut out = Vec::<u8>::new();
+                out.try_reserve_exact(src.len())?;
+                out.extend_from_slice(src);
+                Ok(StringBuf::Ascii(out))
+            }
+            Self::Utf16(s) => {
+                let src = &s[range];
+                if src.iter().all(|c| *c < 0x80) {
+                    let mut out = Vec::<u8>::new();
+                    out.try_reserve_exact(src.len())?;
+                    out.extend(src.iter().map(|c| *c as u8));
+                    Ok(StringBuf::Ascii(out))
+                } else {
+                    let mut out = Vec::<u16>::new();
+                    out.try_reserve_exact(src.len())?;
+                    out.extend_from_slice(src);
+                    Ok(StringBuf::Utf16(out))
                 }
             }
         }

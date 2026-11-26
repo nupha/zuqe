@@ -31,24 +31,26 @@ impl StringData {
 
     /// make quoted string
     pub fn quote(&self) -> Result<StringBuf, TryReserveError> {
-        if self.is_empty() {
-            Ok(StringBuf::Ascii(vec![b'"', b'"']))
-        } else {
-            match self {
-                Self::Ascii(s) => quote_string_internal(Utf8Stream::new(s), s.len()),
-                Self::AsciiStatic(s) => {
-                    quote_string_internal(Utf8Stream::new(s.as_bytes()), s.len())
-                }
-                Self::Utf16(s) => quote_string_internal(Utf16Stream::new(s), s.len()),
-                _ => {
-                    #[cfg(debug_assertions)]
-                    unreachable!("{self:?}");
-                    #[cfg(not(debug_assertions))]
-                    unsafe {
-                        std::hint::unreachable_unchecked();
-                    }
-                }
+        let mut buf = StringBuf::with_capacity(self.len() + 2, false)?;
+        self.quote_into(&mut buf)?;
+        Ok(buf)
+    }
+
+    /// Append a double-quoted (JSON) form of `self` to `dst`.
+    ///
+    /// Writing straight into the caller's buffer avoids allocating a temporary
+    /// `StringBuf` and copying it back for every value. When the content needs
+    /// no escaping the whole slice is appended in one bulk copy.
+    pub fn quote_into(&self, dst: &mut StringBuf) -> Result<(), TryReserveError> {
+        match self {
+            Self::Empty | Self::Ident => {
+                dst.push_u8(b'"')?;
+                dst.push_u8(b'"')?;
+                Ok(())
             }
+            Self::Ascii(s) => quote_bytes_into(s, dst),
+            Self::AsciiStatic(s) => quote_bytes_into(s.as_bytes(), dst),
+            Self::Utf16(s) => quote_utf16_into(s, dst),
         }
     }
 }
@@ -165,82 +167,113 @@ fn do_substitution<NC: FnMut(&str) -> Result<Option<StringData>, i32>>(
 impl StringBuf {
     /// make quoted string from buf
     pub fn quote(&self) -> Result<Self, TryReserveError> {
-        if self.is_empty() {
-            Ok(Self::Ascii(vec![b'"', b'"']))
-        } else {
-            match self {
-                Self::Ascii(s) => quote_string_internal(Utf8Stream::new(s), s.len()),
-                Self::Utf16(s) => quote_string_internal(Utf16Stream::new(s), s.len()),
-                _ => {
-                    #[cfg(debug_assertions)]
-                    unreachable!();
-                    #[cfg(not(debug_assertions))]
-                    unsafe {
-                        std::hint::unreachable_unchecked();
-                    }
-                }
+        let mut dst = Self::with_capacity(self.len() + 2, false)?;
+        self.quote_into(&mut dst)?;
+        Ok(dst)
+    }
+
+    /// Append a double-quoted (JSON) form of `self` to `dst`.
+    pub fn quote_into(&self, dst: &mut Self) -> Result<(), TryReserveError> {
+        match self {
+            Self::Empty => {
+                dst.push_u8(b'"')?;
+                dst.push_u8(b'"')?;
+                Ok(())
             }
+            Self::Ascii(s) => quote_bytes_into(s, dst),
+            Self::Utf16(s) => quote_utf16_into(s, dst),
         }
     }
 }
 
-/// quote string with leading and tailing '"'.
-fn quote_string_internal<S: CharCodeDecoder>(
-    src: S,
-    len: usize,
-) -> Result<StringBuf, TryReserveError> {
-    let mut buf = StringBuf::with_capacity(len + 2, false)?;
-    buf.push_u8(b'"').unwrap();
+/// Bytes that force the slow, escaping path: control chars, `"` and `\`.
+#[inline]
+fn bytes_need_escape(src: &[u8]) -> bool {
+    src.iter().any(|&b| b < 0x20 || b == b'"' || b == b'\\')
+}
 
+/// Code units that force the slow, escaping path.
+///
+/// Valid surrogate pairs (which decode to a non-BMP `Char`) never need
+/// escaping; a lone surrogate is a broken code point and is escaped as
+/// `\uXXXX`, matching the streaming decoder.
+#[inline]
+fn utf16_needs_escape(src: &[u16]) -> bool {
+    let mut i = 0;
+    while i < src.len() {
+        let u = src[i];
+        if u < 0x20 || u == b'"' as u16 || u == b'\\' as u16 {
+            return true;
+        }
+        if (0xD800..0xDC00).contains(&u) {
+            if i + 1 < src.len() && (0xDC00..0xE000).contains(&src[i + 1]) {
+                i += 2;
+                continue;
+            }
+            return true; // lone high surrogate
+        }
+        if (0xDC00..0xE000).contains(&u) {
+            return true; // lone low surrogate
+        }
+        i += 1;
+    }
+    false
+}
+
+fn quote_bytes_into(src: &[u8], dst: &mut StringBuf) -> Result<(), TryReserveError> {
+    dst.push_u8(b'"')?;
+    if bytes_need_escape(src) {
+        quote_stream_into(Utf8Stream::new(src), dst)?;
+    } else {
+        dst.push_u8_slice(src)?;
+    }
+    dst.push_u8(b'"')
+}
+
+fn quote_utf16_into(src: &[u16], dst: &mut StringBuf) -> Result<(), TryReserveError> {
+    dst.push_u8(b'"')?;
+    if utf16_needs_escape(src) {
+        quote_stream_into(Utf16Stream::new(src), dst)?;
+    } else {
+        dst.push_u16_slice(src)?;
+    }
+    dst.push_u8(b'"')
+}
+
+/// Append the leading `"`, the escaped content and the trailing `"`.
+fn quote_stream_into<S: CharCodeDecoder>(
+    src: S,
+    dst: &mut StringBuf,
+) -> Result<(), TryReserveError> {
     for (_, ch) in src {
-        if buf.capacity() - buf.len() < 6 {
-            buf.try_reserve(64)?;
+        if dst.capacity() - dst.len() < 6 {
+            dst.try_reserve(64)?;
         }
 
         match ch {
-            CharCode::Char(c) => match c {
-                '\t' => {
-                    buf.push_u8_slice(b"\\t")?;
-                    continue;
-                }
-                '\r' => {
-                    buf.push_u8_slice(b"\\r")?;
-                    continue;
-                }
-                '\n' => {
-                    buf.push_u8_slice(b"\\n")?;
-                    continue;
-                }
-                '\u{0008}' => {
-                    buf.push_u8_slice(b"\\b")?;
-                    continue;
-                }
-                '\u{000C}' => {
-                    buf.push_u8_slice(b"\\f")?;
-                    continue;
-                }
-                '"' => {
-                    buf.push_u8_slice(b"\\\"")?;
-                    continue;
-                }
-                '\\' => {
-                    buf.push_u8_slice(b"\\\\")?;
-                    continue;
-                }
-                c if (c as u32) < 32 => {
-                    buf.push_u8_slice(format!("\\u{:04x}", c as u8).as_bytes())?;
-                }
-                _ => {
-                    buf.push_char(c)?;
-                }
-            },
-            CharCode::Code(c) => {
-                buf.push_u8_slice(format!("\\u{:04x}", c).as_bytes())?;
-            }
+            CharCode::Char('\t') => dst.push_u8_slice(b"\\t")?,
+            CharCode::Char('\r') => dst.push_u8_slice(b"\\r")?,
+            CharCode::Char('\n') => dst.push_u8_slice(b"\\n")?,
+            CharCode::Char('\u{0008}') => dst.push_u8_slice(b"\\b")?,
+            CharCode::Char('\u{000C}') => dst.push_u8_slice(b"\\f")?,
+            CharCode::Char('"') => dst.push_u8_slice(b"\\\"")?,
+            CharCode::Char('\\') => dst.push_u8_slice(b"\\\\")?,
+            CharCode::Char(c) if (c as u32) < 32 => push_unicode_escape(dst, c as u32)?,
+            CharCode::Char(c) => dst.push_char(c)?,
+            CharCode::Code(c) => push_unicode_escape(dst, c as u32)?,
         }
     }
 
-    buf.push_u8(b'"')?;
-    buf.shrink_to_fit();
-    Ok(buf)
+    Ok(())
+}
+
+/// Append `\uXXXX` (lowercase hex) for a 16-bit code.
+#[inline]
+fn push_unicode_escape(dst: &mut StringBuf, code: u32) -> Result<(), TryReserveError> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = [b'\\', b'u', 0, 0, 0, 0];
+    for (k, slot) in out[2..].iter_mut().enumerate() {
+        *slot = HEX[((code >> (12 - 4 * k as u32)) & 0xF) as usize];
+    }
+    dst.push_u8_slice(&out)
 }

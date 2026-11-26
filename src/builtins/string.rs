@@ -554,7 +554,6 @@ fn js_string_repeat(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
             .push_chars_iter(sdata.chars().map(|(_, c)| c))
             .unwrap();
     }
-    res_string.shrink_to_fit();
 
     ctx.create_string_with_buf(res_string)
         .map(JSValue::make_string)

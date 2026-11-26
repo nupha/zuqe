@@ -126,7 +126,9 @@ impl<'a> ScopedContext<'a> {
 
         js_json_to_str(self, &mut jsc, val, &StringBuf::Empty)?;
 
-        jsc.buf.shrink_to_fit();
+        // `create_string_with_buf` finalises via `StringData::from_buf`, which
+        // already shrinks exactly once; an explicit shrink here would just
+        // force a second realloc+copy.
         self.create_string_with_buf(jsc.buf)
             .map(JSValue::make_string)
     }
@@ -189,8 +191,7 @@ fn js_json_to_str(
                     return val
                         .to_string(ctx)?
                         .content()
-                        .quote()
-                        .and_then(|qs| jsc.buf.push(&qs))
+                        .quote_into(&mut jsc.buf)
                         .map_err(|_| ctx.throw_out_of_memory());
                 }
                 JS_CLASS_NUMBER => {
@@ -264,9 +265,19 @@ fn js_json_to_str(
 
                     jsc.buf.push(&sep).map_err(|_| ctx.throw_out_of_memory())?;
 
-                    let nth = ctx.create_string_from_utf8(format!("{i}").into_bytes())?;
                     let prop_val = val.get_property_i64(ctx, i)?;
-                    let mut v = js_json_check(ctx, jsc, val, prop_val, nth)?;
+                    // The key is only observable through `toJSON`/the replacer.
+                    // Neither applies to primitives, so avoid formatting and
+                    // allocating an index string for the common element types.
+                    let mut v = if jsc.replacer_func.is_undefined()
+                        && !prop_val.is_object()
+                        && !prop_val.is_bigint()
+                    {
+                        js_json_check(ctx, jsc, val, prop_val, jsc.empty)?
+                    } else {
+                        let nth = ctx.create_string_from_utf8(format!("{i}").into_bytes())?;
+                        js_json_check(ctx, jsc, val, prop_val, nth)?
+                    };
                     if v.is_undefined() {
                         v = JSValue::NULL;
                     }
@@ -322,16 +333,13 @@ fn js_json_to_str(
                                 .map_err(|_| ctx.throw_out_of_memory())?;
                         }
 
-                        let qkey = key
-                            .content()
-                            .quote()
-                            .map_err(|_| ctx.throw_out_of_memory())?;
-
                         jsc.buf
-                            .try_reserve(sep.len() + qkey.len() + sep1.len() + 1)
+                            .try_reserve(sep.len() + key.len() + sep1.len() + 3)
                             .map_err(|_| ctx.throw_out_of_memory())?;
                         jsc.buf.push(&sep).unwrap();
-                        jsc.buf.push(&qkey).unwrap();
+                        key.content()
+                            .quote_into(&mut jsc.buf)
+                            .map_err(|_| ctx.throw_out_of_memory())?;
                         jsc.buf.push_u8(b':').unwrap();
                         jsc.buf.push(&sep1).unwrap();
 
@@ -360,8 +368,7 @@ fn js_json_to_str(
         crate::JSValueTag::String => {
             let s = unsafe { val.as_string_unchecked() };
             s.content()
-                .quote()
-                .and_then(|qs| jsc.buf.push(&qs))
+                .quote_into(&mut jsc.buf)
                 .map_err(|_| ctx.throw_out_of_memory())
         }
 

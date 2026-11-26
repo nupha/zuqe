@@ -1453,7 +1453,6 @@ fn js_typed_array_join(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         }
     }
 
-    sbuf.shrink_to_fit();
     ctx.create_string_with_buf(sbuf).map(JSValue::make_string)
 }
 

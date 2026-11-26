@@ -48,7 +48,6 @@ impl StringBuf {
             let mut b = Vec::<u16>::new();
             b.try_reserve_exact(str.len()).map_err(|_| -1)?;
             b.extend(str.encode_utf16());
-            b.shrink_to_fit();
             Ok(Self::Utf16(b))
         }
     }
@@ -64,7 +63,6 @@ impl StringBuf {
             u.try_reserve_exact(data.len() / 2).map_err(|_| -1)?;
             let s = unsafe { std::str::from_utf8_unchecked(&data) };
             u.extend(s.encode_utf16());
-            u.shrink_to_fit();
             Ok(Self::Utf16(u))
         }
     }
@@ -252,7 +250,7 @@ impl StringBuf {
                 *self = Self::Ascii(d);
             }
             Self::Ascii(d) => {
-                d.try_reserve(d.len())?;
+                d.try_reserve(s8.len())?;
                 d.extend_from_slice(s8);
             }
             Self::Utf16(w) => {
@@ -316,7 +314,7 @@ impl StringBuf {
                 }
             }
             Self::Utf16(d) => {
-                d.try_reserve_exact(d.len())?;
+                d.try_reserve(s16.len())?;
                 d.extend_from_slice(s16);
             }
         }

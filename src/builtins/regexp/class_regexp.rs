@@ -269,7 +269,6 @@ pub fn js_regexp_toString(ctx: &mut ScopedContext, cc: CallContext) -> JSResult 
         buf.push_content(flags.content())
             .map_err(|_| ctx.throw_out_of_memory())?;
 
-        buf.shrink_to_fit();
         ctx.create_string_with_buf(buf).map(JSValue::make_string)
     } else {
         Err(ctx.throw_type_error_not_an_object())
