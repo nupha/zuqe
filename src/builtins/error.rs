@@ -201,7 +201,9 @@ fn js_error_stack_getter(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     if obj.class_id() != JS_CLASS_ERROR {
         return Ok(JSValue::UNDEFINED);
     }
-    Ok(obj.payload_error().map_or(JSValue::UNDEFINED, |p| p.stack()))
+    Ok(obj
+        .payload_error()
+        .map_or(JSValue::UNDEFINED, |p| p.stack()))
 }
 
 fn js_error_stack_setter(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
@@ -231,7 +233,9 @@ fn js_error_stack_setter(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         } else {
             // accessor: invoke setter if present, else TypeError
             if desc.setter.is_undefined() {
-                return Err(ctx.throw_type_error("Cannot set property stack which has only a getter"));
+                return Err(
+                    ctx.throw_type_error("Cannot set property stack which has only a getter")
+                );
             }
             desc.setter.call(ctx, this, &[v])?;
         }
@@ -241,8 +245,7 @@ fn js_error_stack_setter(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
             ctx,
             Atom::CONST_stack,
             v,
-            crate::object::JS_PROP_THROW
-                | crate::object::JS_PROP_C_W_E,
+            crate::object::JS_PROP_THROW | crate::object::JS_PROP_C_W_E,
         )?;
     }
 

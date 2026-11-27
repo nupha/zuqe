@@ -73,6 +73,12 @@ read the GC safety rules first.
 | ↳ Trace details                  | [gc-trace.md](references/gc-trace.md)                 | Trace examples rule by rule, then the recurring pitfalls (a missed field, a cached JS object, a borrow or `remove` held across JS, a weak target, a hidden GC field) and how to debug a lost node |
 | ↳ Write barriers and tools       | [gc-write-barrier.md](references/gc-write-barrier.md) | Barrier patterns (guard slot, setter, `GcBind`), running `zuqe-gc-audit` to green, a focused old-to-young check under minor GC, and `--gc-stress`                                                 |
 
+### Data
+
+| Topic                     | File                                    | When to read                                                                                                                                                                                                 |
+| ------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Native strings**        | [strings.md](references/strings.md)     | Read a JS string from host/builtin Rust: flat vs rope, `iter_slices`/`iter_units`/`iter_chars*`, `as_flat()` and `flatten(ctx)`, rope-aware encode/search/JSON, and the borrow/GC/fallible-allocation rules |
+
 ### Bindings and extensions
 
 | Topic                    | File                                                | When to read                                                                                                                                                                                                                   |
@@ -83,6 +89,12 @@ read the GC safety rules first.
 | zapi extensions          | `zuqe-zapi/skills/SKILL.md`                         | Not a page in this skill: writing a zapi extension library needs only the `zuqe-zapi` crate (no engine code), so its authoring guide lives there — project setup, `#[zq_*]` macros, classes, async and thread jobs, GC tracing |
 
 ## Key rules
+
+- **Strings:** never assume a `StringRef` from JS is contiguous. Stream it with
+  `iter_slices`/`iter_units`/`iter_chars*`, use a rope-aware reader, or
+  `flatten(ctx)` first. Contiguous access is `as_flat() -> Option<&StringImpl>`
+  (checked); `StringRef::content()`/`chars*` no longer exist. See
+  [Native strings](references/strings.md).
 
 - **GC rules:** [GC Safety Rules](references/gc-safety.md) is the only rule source. Trace
   examples are in [gc-trace.md](references/gc-trace.md). Barrier and audit tools are in

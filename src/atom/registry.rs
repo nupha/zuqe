@@ -48,10 +48,20 @@ fn register_atom(
     str: StringRef,
     mut atom_kind: AtomKind,
 ) -> Result<Atom, i32> {
+    // Atom descriptors are always flat: linearise a rope first (scope-local
+    // when we have a context, otherwise a permanent root).
+    let str = if str.is_flat() {
+        str
+    } else if let Some(cx) = ctx.as_deref_mut() {
+        str.flatten(cx)?
+    } else {
+        StringRef::create_root(rt, str.flatten_data(), None)?
+    };
+
     // match for existing atoms, don't register twice for same content.
     let (desc_str, atom_hash): (StringRef, u32) = match atom_kind {
         AtomKind::String | AtomKind::GlobalSymbol => {
-            debug_assert!(!str.content().is_ident());
+            debug_assert!(!str.is_ident());
 
             let ss = if let Some(a) = str.atom_info() {
                 // already registered
@@ -61,9 +71,9 @@ fn register_atom(
 
                 // dup string content without atom info
                 if let Some(cx) = ctx.as_mut() {
-                    StringRef::from_content(cx, str.content().clone())?
+                    StringRef::from_content(cx, str.as_flat_unchecked().content().clone())?
                 } else {
-                    StringRef::create_root(rt, str.content().clone(), None)?
+                    StringRef::create_root(rt, str.as_flat_unchecked().content().clone(), None)?
                 }
             } else {
                 str
@@ -71,11 +81,11 @@ fn register_atom(
 
             // const atoms live in the static table, not the hash_lut — dedup
             // before allocating/probing for a user atom.
-            if let Some(a) = Atom::const_from_content(ss.content(), atom_kind) {
+            if let Some(a) = Atom::const_from_content(ss.as_flat_unchecked().content(), atom_kind) {
                 return Ok(a);
             }
 
-            let atom_hash = Atom::calc_atom_hash(ss.content(), atom_kind);
+            let atom_hash = Atom::calc_atom_hash(ss.as_flat_unchecked().content(), atom_kind);
             let a_reg = &mut rt.atom_registry;
 
             // check for reuse: match registered atoms for (atom_hash, atom_type, string_content)
@@ -96,7 +106,7 @@ fn register_atom(
 
         AtomKind::Symbol | AtomKind::Private => {
             // these atom types are distinct, even they have same string content.
-            let ss: StringRef = if str.content().is_ident() {
+            let ss: StringRef = if str.is_ident() {
                 debug_assert_eq!(
                     atom_kind,
                     AtomKind::Symbol,
@@ -106,9 +116,9 @@ fn register_atom(
             } else if str.atom_info().is_some() {
                 // dup string content without atom info
                 if let Some(cx) = ctx.as_mut() {
-                    StringRef::from_content(cx, str.content().clone())?
+                    StringRef::from_content(cx, str.as_flat_unchecked().content().clone())?
                 } else {
-                    StringRef::create_root(rt, str.content().clone(), None)?
+                    StringRef::create_root(rt, str.as_flat_unchecked().content().clone(), None)?
                 }
             } else {
                 str
@@ -355,7 +365,9 @@ impl Atom {
                 continue;
             };
             // Guard against cross-kind hash collisions: only `String` atoms.
-            if desc.atom_info().is_some_and(|a| a.kind() == kind) && desc.content().eq_str(str) {
+            if desc.atom_info().is_some_and(|a| a.kind() == kind)
+                && desc.as_flat_unchecked().content().eq_str(str)
+            {
                 return Some(Atom(id));
             }
         }
@@ -673,6 +685,7 @@ mod tests {
             assert_eq!(
                 sv.as_string(false)
                     .unwrap()
+                    .as_flat_unchecked()
                     .content()
                     .encode_utf8(false)
                     .as_ref(),
@@ -717,6 +730,7 @@ mod tests {
             assert_eq!(
                 s1.as_string(false)
                     .unwrap()
+                    .as_flat_unchecked()
                     .content()
                     .encode_utf8(false)
                     .as_ref(),

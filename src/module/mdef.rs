@@ -933,7 +933,7 @@ pub(crate) fn js_import_meta(ctx: &mut ScopedContext) -> Result<Object, i32> {
 fn js_import_meta_resolve(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let specifier = cc.arg(0);
     let spec_str = specifier.to_string(ctx)?;
-    let spec_utf8 = spec_str.content().encode_utf8(false).to_string();
+    let spec_utf8 = spec_str.encode_utf8(false).to_string();
 
     let Some(m) = cc.data(0).as_module() else {
         return Err(ctx.throw_type_error("import.meta.resolve() called on invalid object"));
@@ -1043,11 +1043,7 @@ mod import_meta_tests {
                 let text = if value.is_callable() {
                     "[function]".to_string()
                 } else {
-                    value
-                        .to_string(&mut cx)?
-                        .content()
-                        .encode_utf8(false)
-                        .to_string()
+                    value.to_string(&mut cx)?.encode_utf8(false).to_string()
                 };
                 props.push((name.to_string(), text));
             }
@@ -1135,7 +1131,7 @@ mod import_meta_tests {
                 .global_obj()
                 .get_property_str(&mut cx, "__resolved")
                 .unwrap();
-            let s = v.to_string(&mut cx)?.content().encode_utf8(false).to_string();
+            let s = v.to_string(&mut cx)?.encode_utf8(false).to_string();
             assert_eq!(s, "file:///tmp/aike-resolve/dep.js");
             Ok(())
         })

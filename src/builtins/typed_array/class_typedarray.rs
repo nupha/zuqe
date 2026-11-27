@@ -1421,7 +1421,7 @@ fn js_typed_array_join(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let n = js_typed_array_get_length_internal(ctx, this)?;
     let sep: String = if !to_locale && cc.length() > 0 && !cc.arg(0).is_undefined() {
         let s = cc.arg(0).to_string(ctx)?;
-        s.content().encode_utf8(false).to_string()
+        s.encode_utf8(false).to_string()
     } else {
         ",".into() // default separator
     };
@@ -1449,7 +1449,7 @@ fn js_typed_array_join(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
                 sbuf.try_reserve((n - i) as usize * 2)
                     .map_err(|_| ctx.throw_out_of_memory())?
             }
-            sbuf.push_content(s.content()).unwrap();
+            sbuf.push_ref(&s).unwrap();
         }
     }
 

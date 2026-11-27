@@ -81,7 +81,8 @@ fn js_global_decodeURI(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let is_component = cc.magic() == 1;
 
     let str = cc.arg(0).to_string(ctx)?;
-    let content = str.content();
+    let flat = str.flatten(ctx)?;
+    let content = flat.as_flat_unchecked().content();
 
     // Fast path: ASCII-only content → byte scanning
     if let Some(ascii_bytes) = content.ascii() {
@@ -249,7 +250,8 @@ fn js_global_encodeURI(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let is_component = cc.magic() == 1;
 
     let str = cc.arg(0).to_string(ctx)?;
-    let content = str.content();
+    let flat = str.flatten(ctx)?;
+    let content = flat.as_flat_unchecked().content();
 
     // Check for lone surrogates (must throw URIError per spec §19.2.6.6 step 8).
     // Valid surrogate pairs (high + low) should be combined into a supplementary
@@ -308,7 +310,7 @@ fn js_global_escape(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let mut buf =
         StringBuf::with_capacity(len * 3, false).map_err(|_| ctx.throw_out_of_memory())?;
 
-    for (_, ch) in str.content().chars() {
+    for (_, ch) in str.iter_chars() {
         let cp = match ch {
             CharCode::Char(c) => c as u32,
             CharCode::Code(v) => v, // broken surrogate → encode as %uXXXX
@@ -372,7 +374,8 @@ fn js_global_unescape(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
 
     let mut buf = StringBuf::with_capacity(len, false).map_err(|_| ctx.throw_out_of_memory())?;
 
-    let mut it = str.content().chars();
+    let flat = str.flatten(ctx)?;
+    let mut it = flat.as_flat_unchecked().content().chars();
     while let Some((_, ch)) = it.next() {
         match ch {
             CharCode::Char('%') => {

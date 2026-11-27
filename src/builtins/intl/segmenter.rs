@@ -167,12 +167,7 @@ struct Seg {
 
 /// Extract a JS string as raw UTF-16 code units (lone surrogates preserved).
 fn js_to_utf16(s: &crate::string::StringRef) -> Vec<u16> {
-    let c = s.content();
-    if let Some(w) = c.utf16() {
-        w.to_vec()
-    } else {
-        (0..c.len()).filter_map(|i| c.get(i)).collect()
-    }
+    s.iter_units().collect()
 }
 
 fn compute_segments(granularity: SegmentGranularity, units: &[u16]) -> Vec<Seg> {

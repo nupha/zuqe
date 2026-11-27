@@ -64,7 +64,7 @@ pub(super) fn js_parseInt(ctx: &mut ScopedContext, cc: CallContext) -> JSResult 
         Ok(JSValue::NAN)
     } else {
         let str = cc.arg(0).to_string(ctx)?;
-        let s = str.content().encode_utf8(false);
+        let s = str.encode_utf8(false);
         let str = s.trim();
 
         if unlikely(str.is_empty()) {
@@ -98,7 +98,7 @@ pub(super) fn js_parseInt(ctx: &mut ScopedContext, cc: CallContext) -> JSResult 
 
 pub(super) fn js_parseFloat(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let str = cc.arg(0).to_string(ctx)?;
-    let s = str.content().encode_utf8(false);
+    let s = str.encode_utf8(false);
     let str = s.trim();
 
     if unlikely(str.is_empty()) {

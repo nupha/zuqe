@@ -85,7 +85,7 @@ impl Exception {
                     message: e
                         .to_string(ctx)
                         .map_or(String::from("<can't get error message>"), |s| {
-                            s.content().encode_utf8(false).to_string()
+                            s.encode_utf8(false).to_string()
                         }),
                     traceback: None,
                 };
@@ -94,8 +94,7 @@ impl Exception {
                     && !s.is_undefined_or_null()
                     && let Some(ss) = s.as_string(false)
                 {
-                    t.traceback
-                        .replace(ss.content().encode_utf8(false).to_string());
+                    t.traceback.replace(ss.encode_utf8(false).to_string());
                 }
 
                 t

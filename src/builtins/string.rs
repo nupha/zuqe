@@ -15,8 +15,8 @@ use crate::{
     function::{CallContext, FieldDef, IteratorState},
     object::{JS_PROP_C_W_E, JS_PROP_CONFIGURABLE, JS_PROP_THROW},
     string::{
-        CharCode, CharCodeDecoder, JS_ConcatString3, JS_STRING_LEN_MAX, StringBuf, StringData,
-        StringRef, Utf16Stream, js_string_exotic_methods,
+        CharCode, JS_ConcatString3, JS_STRING_LEN_MAX, StringBuf, StringData, StringRef,
+        js_string_exotic_methods,
     },
     value::JSValue,
 };
@@ -89,7 +89,7 @@ fn js_string_codePointAt(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let i: i32 = cc.arg(0).to_number(ctx)?.to_i32_saturating();
 
     if (0..s.len() as i32).contains(&i) {
-        let (_, c) = s.content().chars_since(i as usize).next().unwrap();
+        let (_, c) = s.iter_chars_from(i as usize).next().unwrap();
         Ok(JSValue::from(c.to_u32()))
     } else {
         Ok(JSValue::UNDEFINED)
@@ -110,30 +110,34 @@ fn js_string_concat(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
 fn js_string_isWellFormed(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let this = cc.this();
     let p = this.to_string_non_undefined_or_null(ctx)?;
-    Ok(p.chars().is_well_formed().into())
+    let well_formed = p.iter_chars().all(|(_, c)| matches!(c, CharCode::Char(_)));
+    Ok(well_formed.into())
 }
 
 fn js_string_toWellFormed(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let p = cc.this().to_string_non_undefined_or_null(ctx)?;
 
-    if let Some(s16) = p.content().utf16() {
-        let stream = Utf16Stream::new(s16);
-        if !stream.is_well_formed() {
-            let mut buf = Vec::<u16>::new();
-            buf.try_reserve_exact(s16.len() * 3 / 2)
-                .map_err(|_| ctx.throw_out_of_memory())?;
-            for (_, cc) in stream {
+    let mut buf = Vec::<u16>::new();
+    buf.try_reserve_exact(p.len())
+        .map_err(|_| ctx.throw_out_of_memory())?;
+    let mut well_formed = true;
+    for (_, c) in p.iter_chars() {
+        match c {
+            CharCode::Char(c) => buf.extend_from_slice(c.encode_utf16(&mut [0; 2])),
+            CharCode::Code(_) => {
+                well_formed = false;
                 // invalid code point is replaced with U+FFFD
-                buf.extend_from_slice(cc.char().unwrap_or('\u{FFFD}').encode_utf16(&mut [0; 2]));
+                buf.extend_from_slice('\u{FFFD}'.encode_utf16(&mut [0; 2]));
             }
-
-            return ctx
-                .create_string_with_buf(buf.into())
-                .map(JSValue::make_string);
         }
     }
 
-    Ok(JSValue::make_string(p))
+    if well_formed {
+        Ok(JSValue::make_string(p))
+    } else {
+        ctx.create_string_with_buf(buf.into())
+            .map(JSValue::make_string)
+    }
 }
 
 pub fn js_string_indexOf(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
@@ -219,14 +223,20 @@ fn js_string_replace(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     }
 
     let str = this.to_string_non_undefined_or_null(ctx)?;
-    let cc = str.content();
+    let flat_str = str.flatten(ctx)?;
+    let cc = flat_str.as_flat_unchecked().content();
     let buf_len = cc.len();
 
     let search_for = search.to_string(ctx)?;
+    let flat_search = search_for.flatten(ctx)?;
     let (replace_func, replace_str) = if replacement.is_callable() {
         (true, None)
     } else {
         (false, Some(replacement.to_string(ctx)?))
+    };
+    let flat_replace_str = match replace_str.as_ref() {
+        Some(s) => Some(s.flatten(ctx)?),
+        None => None,
     };
 
     let mut is_first = true;
@@ -243,7 +253,10 @@ fn js_string_replace(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
                 Some(endOfLastMatch + 1)
             }
         } else {
-            cc.index_of(search_for.content(), endOfLastMatch as _)
+            cc.index_of(
+                flat_search.as_flat_unchecked().content(),
+                endOfLastMatch as _,
+            )
         };
 
         if let Some(pos) = found {
@@ -262,10 +275,14 @@ fn js_string_replace(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
                     .and_then(|v| v.to_string(ctx))
             } else {
                 let sb = StringData::substitution_buf(
-                    search_for.content(),
+                    flat_search.as_flat_unchecked().content(),
                     cc,
                     pos,
-                    replace_str.as_ref().unwrap().content(),
+                    flat_replace_str
+                        .as_ref()
+                        .unwrap()
+                        .as_flat_unchecked()
+                        .content(),
                     |_| Ok(None),
                     0,
                     false,
@@ -287,7 +304,7 @@ fn js_string_replace(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
                 .map_err(|_| ctx.throw_out_of_memory())?;
 
             res_string
-                .push_content(replacement.content())
+                .push_ref(&replacement)
                 .map_err(|_| ctx.throw_out_of_memory())?;
 
             endOfLastMatch = pos + search_for.len();
@@ -363,7 +380,7 @@ fn js_string_split(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     }
 
     if sep_len == 0 {
-        for (i, (_, c)) in str.content().chars().enumerate().take(lim as usize) {
+        for (i, (_, c)) in str.iter_chars().enumerate().take(lim as usize) {
             let t = ctx.create_string_from_char(c)?;
             ret_arr.define_property_value_u32(
                 ctx,
@@ -376,10 +393,7 @@ fn js_string_split(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         let mut cursor = 0;
         let mut idx = 0u32;
 
-        let sc = sep.content();
-        let cc = str.content();
-
-        while let Some(i) = cc.index_of(sc, cursor) {
+        while let Some(i) = str.index_of_str(&sep, cursor) {
             let t = str.sub_string(ctx, cursor..i)?;
             ret_arr.define_property_value_u32(
                 ctx,
@@ -475,7 +489,7 @@ fn js_string_pad(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         }
 
         if s.len() == 1 {
-            fill_char = CharCode::from(s.content().get(0).unwrap());
+            fill_char = CharCode::from(s.get(0).unwrap());
         } else {
             fill_str.replace(s);
         }
@@ -502,9 +516,9 @@ fn js_string_pad(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
                 .take(ttl_len as usize);
             sbuf.push_u8_iter(fill)
         } else {
-            let fill = std::iter::repeat_n(s.content().chars(), cnt)
-                .flatten()
-                .flat_map(|(_, cc)| {
+            let fill = (0..cnt)
+                .flat_map(|_| s.iter_chars().map(|(_, c)| c))
+                .flat_map(|cc| {
                     let mut a = [0; 2];
                     cc.encode_utf16(&mut a);
                     a
@@ -519,8 +533,7 @@ fn js_string_pad(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     .map_err(|_| ctx.throw_out_of_memory())?;
 
     if !is_pad_end {
-        sbuf.push_content(str.content())
-            .map_err(|_| ctx.throw_out_of_memory())?;
+        sbuf.push_ref(&str).map_err(|_| ctx.throw_out_of_memory())?;
     }
 
     ctx.create_string_with_buf(sbuf).map(JSValue::make_string)
@@ -546,10 +559,9 @@ fn js_string_repeat(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let mut res_string =
         StringBuf::with_capacity(repeat * len, false).map_err(|_| ctx.throw_out_of_memory())?;
 
-    let sdata = p.content();
     for _ in 0..repeat {
         res_string
-            .push_chars_iter(sdata.chars().map(|(_, c)| c))
+            .push_chars_iter(p.iter_chars().map(|(_, c)| c))
             .unwrap();
     }
 
@@ -794,7 +806,8 @@ fn js_string_toLowerCase(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         return Ok(JSValue::make_string(p));
     }
 
-    let sbuf = match p.content() {
+    let flat = p.flatten(ctx)?;
+    let sbuf = match flat.as_flat_unchecked().content() {
         StringData::Ascii(s) => {
             let s8 = unsafe { str::from_utf8_unchecked(s.as_ref()) };
             StringBuf::Ascii(
@@ -864,7 +877,7 @@ fn js_string_toLocaleCase(ctx: &mut ScopedContext, cc: CallContext) -> JSResult 
         None => root,
     };
 
-    let src = p.content().encode_utf8(false).into_owned();
+    let src = p.encode_utf8(false).into_owned();
     let cm = icu::casemap::CaseMapper::new();
     let result = if to_lower {
         cm.lowercase_to_string(&src, &langid)
@@ -896,8 +909,8 @@ fn js_string_localeCompare(ctx: &mut ScopedContext, cc: CallContext) -> JSResult
     #[cfg(feature = "intl402")]
     {
         let data = crate::builtins::intl::collator::build_collator_data(ctx, cc.arg(1), cc.arg(2))?;
-        let a_str = a.content().encode_utf8(false).into_owned();
-        let b_str = b.content().encode_utf8(false).into_owned();
+        let a_str = a.encode_utf8(false).into_owned();
+        let b_str = b.encode_utf8(false).into_owned();
         let ord = crate::builtins::intl::collator::compare_collator_data(&data, &a_str, &b_str);
         return Ok(JSValue::from(match ord {
             std::cmp::Ordering::Less => -1,
@@ -949,7 +962,7 @@ fn js_string_normalize(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         if form.is_null() {
             return Err(ctx.throw_range_error("bad normalization form"));
         } else {
-            match form.to_string(ctx)?.content().encode_utf8(false).as_ref() {
+            match form.to_string(ctx)?.encode_utf8(false).as_ref() {
                 "NFC" => UnicodeNormalizationEnum::NFC,
                 "NFD" => UnicodeNormalizationEnum::NFD,
                 "NFKC" => UnicodeNormalizationEnum::NFKC,
@@ -961,7 +974,7 @@ fn js_string_normalize(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         }
     };
 
-    let chars_it = val.content().chars_lossy();
+    let chars_it = val.chars_lossy();
     let ns = match n_type {
         UnicodeNormalizationEnum::NFC => String::from_iter(chars_it.nfc()),
         UnicodeNormalizationEnum::NFD => String::from_iter(chars_it.nfd()),
@@ -980,7 +993,7 @@ fn js_string__quote(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         Err(ctx.throw_type_error("undefined or null is not allowed"))
     } else {
         let s = val.to_string(ctx)?;
-        let s = s.content().encode_utf8(true);
+        let s = s.encode_utf8(true);
         ctx.create_string_from_utf8(format!("\"{}\"", s).into_bytes())
             .map(JSValue::make_string)
     }
@@ -1059,8 +1072,8 @@ fn js_string_iterator_next(
         Ok(JSValue::UNDEFINED)
     } else if let Some(ss) = val.as_string(true) {
         // iterate over string buf to get char or code at `idx`
-        if let Some((span, c)) = ss.content().chars_since(it.index() as usize).next() {
-            it.set_index(span.end as u32);
+        if let Some((start, c)) = ss.iter_chars_from(it.index() as usize).next() {
+            it.set_index((start + c.unit_len()) as u32);
             *state = IteratorState::NotDone;
             ctx.create_string_from_char(c).map(JSValue::make_string)
         } else {
@@ -1142,14 +1155,12 @@ fn js_string_raw(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
 
     for i in 0..n {
         let str = raw.get_property_i64(ctx, i)?.to_string(ctx)?;
-        sbuf.push_content(str.content())
-            .map_err(|_| ctx.throw_out_of_memory())?;
+        sbuf.push_ref(&str).map_err(|_| ctx.throw_out_of_memory())?;
 
         if i < n - 1 && i + 1 < cc.length() as i64 {
             let val = cc.arg(i as usize + 1);
             let s = val.to_string(ctx)?;
-            sbuf.push_content(s.content())
-                .map_err(|_| ctx.throw_out_of_memory())?;
+            sbuf.push_ref(&s).map_err(|_| ctx.throw_out_of_memory())?;
         }
     }
 

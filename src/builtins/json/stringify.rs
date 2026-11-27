@@ -107,11 +107,14 @@ impl<'a> ScopedContext<'a> {
                 })
             };
         } else if let Some(s) = space.as_string(true) {
-            let mut b =
-                StringBuf::with_capacity(s.len(), false).map_err(|_| self.throw_out_of_memory())?;
-            b.push_content_range(s.content(), 0..10)
+            let sbuf = s
+                .to_buf_range(0..10)
                 .map_err(|_| self.throw_out_of_memory())?;
-            jsc.gap = self.create_string_with_buf(b)?.content().clone();
+            jsc.gap = self
+                .create_string_with_buf(sbuf)?
+                .as_flat_unchecked()
+                .content()
+                .clone();
         } else {
             jsc.gap = StringData::Empty;
         }
@@ -201,17 +204,13 @@ fn js_json_to_str(
                         .map_err(|_| ctx.throw_out_of_memory());
                 }
                 JS_CLASS_BOOLEAN => {
-                    return jsc
-                        .buf
-                        .push_content(val.to_string(ctx)?.content())
-                        .map_err(|_| ctx.throw_out_of_memory());
+                    let s = val.to_string(ctx)?;
+                    return jsc.buf.push_ref(&s).map_err(|_| ctx.throw_out_of_memory());
                 }
                 JS_CLASS_RAWJSON => {
                     let raw = val.get_property(ctx, Atom::CONST_rawJSON)?;
-                    return jsc
-                        .buf
-                        .push_content(raw.to_string(ctx)?.content())
-                        .map_err(|_| ctx.throw_out_of_memory());
+                    let s = raw.to_string(ctx)?;
+                    return jsc.buf.push_ref(&s).map_err(|_| ctx.throw_out_of_memory());
                 }
                 JS_CLASS_BIG_INT => {
                     // Boxed BigInt: unwrap [[BigIntData]] then SerializeJSONValue
@@ -369,16 +368,17 @@ fn js_json_to_str(
                 .map_err(|_| ctx.throw_out_of_memory())
         }
 
-        crate::JSValueTag::Int | crate::JSValueTag::Bool | crate::JSValueTag::Null => jsc
-            .buf
-            .push_content(val.to_string(ctx)?.content())
-            .map_err(|_| ctx.throw_out_of_memory()),
+        crate::JSValueTag::Int | crate::JSValueTag::Bool | crate::JSValueTag::Null => {
+            let s = val.to_string(ctx)?;
+            jsc.buf.push_ref(&s).map_err(|_| ctx.throw_out_of_memory())
+        }
         crate::JSValueTag::Float64 => {
             let d = unsafe { val.as_float_unchecked() };
             if !d.is_finite() {
                 jsc.buf.push_str("null")
             } else {
-                jsc.buf.push_content(val.to_string(ctx)?.content())
+                let s = val.to_string(ctx)?;
+                jsc.buf.push_ref(&s)
             }
             .map_err(|_| ctx.throw_out_of_memory())
         }

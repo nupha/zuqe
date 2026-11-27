@@ -23,17 +23,14 @@ use crate::{
         JS_PROP_ENUMERABLE, JS_PROP_HAS_VALUE, JS_PROP_NO_EXOTIC, JSPropertyDescriptor, Object,
         PayloadPtr, check_define_prop_flags,
     },
-    string::{CharCode, StringCharIter, StringData},
+    string::{CharCode, StringData},
     utils::{hash_fold, hash_key, unlikely},
     value::JSValue,
 };
 
 use super::{
     StringBuf,
-    rope::{
-        ROPE_SHORT_LEN, ROPE_SHORT2_LEN, RopeImpl, RopeIter, rope_flatten_data, string_ref_cmp,
-        string_ref_get,
-    },
+    rope::{ROPE_SHORT_LEN, ROPE_SHORT2_LEN, RopeImpl, RopeIter, string_ref_cmp, string_ref_get},
 };
 
 /// Read the gc datatype id from a node head.
@@ -116,14 +113,14 @@ impl PartialOrd for StringImpl {
 
 impl std::fmt::Display for StringImpl {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s = self.content().encode_utf8(false);
+        let s = self.encode_utf8(false);
         write!(f, "{s}")
     }
 }
 
 impl std::fmt::Debug for StringImpl {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s = self.content().encode_utf8(false);
+        let s = self.encode_utf8(false);
         f.debug_struct("StringImpl")
             .field("content", &s)
             .field("atom_info", &self.atom_info)
@@ -200,7 +197,7 @@ impl StringImpl {
 
     /// coerce string to number. if can't convert string to number, returns NAN.
     pub fn to_number(&self, ctx: &mut ScopedContext) -> IntOrFloat {
-        let str = self.content().encode_utf8(false);
+        let str = self.encode_utf8(false);
         let str = str.as_ref().trim();
 
         if str.is_empty() {
@@ -256,7 +253,7 @@ impl StringImpl {
         let buf = self
             .content()
             .to_buf()
-            .and_then(|mut sb| sb.push_content(s2.content()).map(|_| sb))
+            .and_then(|mut sb| sb.push_ref(&s2).map(|_| sb))
             .map_err(|_| ctx.throw_out_of_memory())?;
 
         StringRef::from_content(ctx, StringData::from_buf(buf))
@@ -338,8 +335,24 @@ impl StringRef {
         head_dtype(self.0) == StringImpl::GC_TYPE_ID
     }
 
+    /// Borrow the flat backing node, if this handle is flat.
+    ///
+    /// Ropes return `None`: use the streaming `iter_*` views or
+    /// [`flatten`](Self::flatten)`(ctx)` first. This is the checked public
+    /// accessor; internal code that already upholds flatness uses
+    /// `as_flat_unchecked`.
     #[inline(always)]
-    pub(crate) fn as_flat(&self) -> &StringImpl {
+    pub fn as_flat(&self) -> Option<&StringImpl> {
+        if self.is_flat() {
+            Some(self.as_flat_unchecked())
+        } else {
+            None
+        }
+    }
+
+    /// Borrow the flat backing node, assuming this handle is flat.
+    #[inline(always)]
+    pub(crate) fn as_flat_unchecked(&self) -> &StringImpl {
         debug_assert!(self.is_flat());
         let payload = self.head().payload(&GC_TYPE_REGISTRY);
         unsafe { payload.cast::<StringImpl>().as_ref() }
@@ -356,7 +369,7 @@ impl StringRef {
     #[inline(always)]
     pub(crate) fn as_flat_gc(&self) -> GcRef<StringImpl> {
         debug_assert!(self.is_flat());
-        unsafe { GcRef::<StringImpl>::from_ref_unchecked(self.as_flat()) }
+        unsafe { GcRef::<StringImpl>::from_ref_unchecked(self.as_flat_unchecked()) }
     }
 
     #[inline(always)]
@@ -428,7 +441,7 @@ impl StringRef {
     #[inline(always)]
     pub fn len(&self) -> usize {
         if self.is_flat() {
-            self.as_flat().len()
+            self.as_flat_unchecked().len()
         } else {
             self.as_rope().len
         }
@@ -440,7 +453,7 @@ impl StringRef {
 
     pub fn is_wide(&self) -> bool {
         if self.is_flat() {
-            self.as_flat().is_wide()
+            self.as_flat_unchecked().is_wide()
         } else {
             self.as_rope().is_wide
         }
@@ -448,7 +461,7 @@ impl StringRef {
 
     pub fn is_ident(&self) -> bool {
         if self.is_flat() {
-            self.as_flat().is_ident()
+            self.as_flat_unchecked().is_ident()
         } else {
             false
         }
@@ -456,7 +469,7 @@ impl StringRef {
 
     pub fn chars_count(&self) -> usize {
         if self.is_flat() {
-            self.as_flat().chars_count()
+            self.as_flat_unchecked().chars_count()
         } else {
             let ri = self.as_rope();
             ri.left.chars_count() + ri.right.chars_count()
@@ -466,7 +479,7 @@ impl StringRef {
     /// Random character access. Flat: `content.get`; rope: O(depth).
     pub fn get(&self, idx: usize) -> Option<u16> {
         if self.is_flat() {
-            self.as_flat().get(idx)
+            self.as_flat_unchecked().get(idx)
         } else {
             string_ref_get(self, idx)
         }
@@ -475,7 +488,7 @@ impl StringRef {
     /// Atom info, if this is an atom-backed flat string. Ropes are never atoms.
     pub fn atom_info(&self) -> Option<&AtomInfo> {
         if self.is_flat() {
-            self.as_flat().atom_info()
+            self.as_flat_unchecked().atom_info()
         } else {
             None
         }
@@ -492,7 +505,7 @@ impl StringRef {
     /// (required for object/Map key lookup).
     pub fn hash(&self) -> u32 {
         if self.is_flat() {
-            let f = self.as_flat();
+            let f = self.as_flat_unchecked();
             f.atom_info().map_or_else(
                 || Atom::calc_atom_hash(f.content(), AtomKind::String),
                 |a| a.hash(),
@@ -510,7 +523,7 @@ impl StringRef {
             let mut h = key ^ AtomKind::String as u64;
             let mut it = RopeIter::new(self);
             while let Some(leaf) = it.next() {
-                for (_, c) in leaf.as_flat().content().chars() {
+                for (_, c) in leaf.as_flat_unchecked().content().chars() {
                     h = hash_fold(key, h, c.to_u32());
                 }
             }
@@ -518,94 +531,92 @@ impl StringRef {
         }
     }
 
-    /// Return the contiguous content. For a flat string this is direct; for a
-    /// rope it materialises (and memoises) the flat node. Ropes should
-    /// normally be flattened via [`flatten`](Self::flatten) before being
-    /// consumed as a byte buffer; this fallback keeps all legacy `.content()`
-    /// call sites correct even if they receive a rope.
-    pub fn content(&self) -> &StringData {
-        if self.is_flat() {
-            self.as_flat().content()
-        } else {
-            let ri = self.as_rope();
-            // Materialise the flat node on first use and memoise it back into
-            // the rope. The memoised node lives in the GC heap independently of
-            // `self`, so the returned `&StringData` stays valid.
-            if ri.flat.get().is_none() {
-                #[cfg(debug_assertions)]
-                super::rope::ROPE_MATERIALIZE_COUNT.with(|c| c.set(c.get() + 1));
-
-                let data = rope_flatten_data(self);
-                let node = StringImpl::new(data, None);
-
-                let mut rt = ri.rt;
-                let flat_g = match rt.gc_alloc_root(node) {
-                    Ok(g) => g,
-                    Err(_) => panic!("out of memory while flattening rope"),
-                };
-
-                // `gc_alloc_root` may have run GC and freed `self` (the node
-                // `ri` borrows) if it was unrooted. Re-validate before writing
-                // back into `ri.flat`.
-                #[cfg(debug_assertions)]
-                unsafe {
-                    GcRef::<RopeImpl>::from_ref_unchecked(ri).node_info();
-                }
-                ri.set_flat_root(flat_g);
-            }
-            let f = ri.flat.get().unwrap();
-            let head = f.node_ptr();
-            unsafe {
-                head.as_ref()
-                    .payload(&GC_TYPE_REGISTRY)
-                    .cast::<StringImpl>()
-                    .as_ref()
-            }
-            .content()
-        }
-    }
-
-    // The following methods delegate to `content()`; they work for both flat
-    // and rope strings (a rope is materialised on first use).
-    pub fn chars(&self) -> StringCharIter<'_> {
-        self.content().chars()
-    }
-    pub fn chars_since(&self, index: usize) -> StringCharIter<'_> {
-        self.content().chars_since(index)
-    }
-    pub fn chars_range(&self, range: Range<usize>) -> StringCharIter<'_> {
-        self.content().chars_range(range)
-    }
+    // Contiguous access is flat-only. Ropes must use the streaming `iter_*`
+    // views, or call `flatten(ctx)` first and then borrow the returned flat
+    // handle's content. Public callers use `as_flat()` (checked); internal
+    // code that established flatness uses `as_flat_unchecked().content()`.
     pub fn chars_lossy(&self) -> impl Iterator<Item = char> + '_ {
-        self.content().chars_lossy()
+        self.iter_chars().map(|(_, c)| match c {
+            CharCode::Char(c) => c,
+            CharCode::Code(_) => '\u{FFFD}',
+        })
     }
     pub fn chars_range_lossy(&self, range: Range<usize>) -> impl Iterator<Item = char> + '_ {
-        self.content().chars_range_lossy(range)
+        self.iter_chars_range(range).map(|c| match c {
+            CharCode::Char(c) => c,
+            CharCode::Code(_) => '\u{FFFD}',
+        })
     }
     pub fn encode_utf8(&self, escape: bool) -> Cow<'_, str> {
-        self.content().encode_utf8(escape)
+        self.encode_utf8_range(0..self.len(), escape)
     }
     pub fn encode_utf8_bytes(&self, allow_invalid: bool) -> Cow<'_, [u8]> {
-        self.content().encode_utf8_bytes(allow_invalid)
+        if self.is_flat() {
+            return self.as_flat_unchecked().encode_utf8_bytes(allow_invalid);
+        }
+
+        let mut buf = Vec::with_capacity(self.utf8_len());
+        for c in self.iter_chars().map(|(_, c)| c) {
+            match c {
+                CharCode::Char(c) => buf.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+                CharCode::Code(cp) => {
+                    buf.extend_from_slice(super::u32_encode_utf8(cp, &mut [0; 6], allow_invalid))
+                }
+            }
+        }
+        Cow::Owned(buf)
     }
     pub fn encode_utf8_range(&self, range: Range<usize>, escape: bool) -> Cow<'_, str> {
-        self.content().encode_utf8_range(range, escape)
+        if self.is_flat() {
+            return self.as_flat_unchecked().encode_utf8_range(range, escape);
+        }
+        if range.is_empty() || range.start >= self.len() {
+            return Cow::Borrowed("");
+        }
+        let end = range.end.min(self.len());
+        if range.start >= end {
+            return Cow::Borrowed("");
+        }
+
+        // A rope cannot lend a contiguous `&str`, so build an owned one from
+        // the clamped code-point window (same merge rules as `chars_range`).
+        let mut buf = String::with_capacity(end - range.start);
+        for c in self.iter_chars_range(range.start..end) {
+            if escape {
+                match c {
+                    CharCode::Char('\\') => buf.push_str(r"\\"),
+                    CharCode::Char(c) => buf.push(c),
+                    CharCode::Code(cp) => buf.push_str(&format!("\\u{cp:04x}")),
+                }
+            } else {
+                match c {
+                    CharCode::Char(c) => buf.push(c),
+                    CharCode::Code(_) => buf.push('\u{FFFD}'),
+                }
+            }
+        }
+        Cow::Owned(buf)
     }
     /// If this string is exactly one ASCII code unit, return it (else `None`).
+    /// A rope never lends a contiguous slice, so it returns `None`.
     pub fn ascii(&self) -> Option<&[u8]> {
-        self.content().ascii()
+        if self.is_flat() {
+            self.as_flat_unchecked().content().ascii()
+        } else {
+            None
+        }
     }
 
     pub fn to_number(self, ctx: &mut ScopedContext) -> IntOrFloat {
         let flat = self
             .flatten(ctx)
             .unwrap_or_else(|_| panic!("out of memory while flattening rope"));
-        flat.as_flat().to_number(ctx)
+        flat.as_flat_unchecked().to_number(ctx)
     }
 
     pub fn objectify(&self, ctx: &mut ScopedContext, ctor: JSValue) -> Result<Object, i32> {
         let flat = self.flatten(ctx)?;
-        flat.as_flat().objectify(ctx, ctor)
+        flat.as_flat_unchecked().objectify(ctx, ctor)
     }
 
     pub fn sub_string(
@@ -614,19 +625,19 @@ impl StringRef {
         range: Range<usize>,
     ) -> Result<StringRef, i32> {
         let flat = self.flatten(ctx)?;
-        flat.as_flat().sub_string(ctx, range)
+        flat.as_flat_unchecked().sub_string(ctx, range)
     }
 
     /// Convert this string to an atom. Flattens first so the atom descriptor
     /// is always a flat `StringImpl` (atoms must be flat, per design doc §7C).
     pub fn to_atom(self, ctx: &mut ScopedContext, kind: AtomKind) -> Result<Atom, i32> {
         let flat = self.flatten(ctx)?;
-        flat.as_flat().to_atom(ctx, kind)
+        flat.as_flat_unchecked().to_atom(ctx, kind)
     }
 
     /// Return a flat `StringRef`. For a flat node, returns itself. For a rope,
     /// linearises (with memoisation) and returns the flat node.
-    pub(super) fn flatten(&self, ctx: &mut ScopedContext) -> Result<StringRef, i32> {
+    pub fn flatten(&self, ctx: &mut ScopedContext) -> Result<StringRef, i32> {
         if self.is_flat() {
             return Ok(*self);
         }
@@ -657,11 +668,12 @@ impl StringRef {
 
     fn collect_into(&self, buf: &mut StringBuf) -> Result<(), i32> {
         if self.is_flat() {
-            buf.push_content(self.as_flat().content()).map_err(|_| -1)
+            buf.push_content(self.as_flat_unchecked().content())
+                .map_err(|_| -1)
         } else {
             let ri = self.as_rope();
             if let Some(f) = ri.flat.get() {
-                buf.push_content(StringRef::from_flat(f).content())
+                buf.push_content(StringRef::from_flat(f).as_flat_unchecked().content())
                     .map_err(|_| -1)
             } else {
                 ri.left.collect_into(buf)?;
@@ -690,7 +702,7 @@ impl StringRef {
         }
         if s1.is_flat() && s2.is_flat() && s1.len() <= ROPE_SHORT2_LEN && s2.len() <= ROPE_SHORT_LEN
         {
-            return s1.as_flat().concat(ctx, JSValue::make_string(s2));
+            return s1.as_flat_unchecked().concat(ctx, JSValue::make_string(s2));
         }
         RopeImpl::create(ctx, s1, s2)
     }
@@ -782,11 +794,11 @@ impl PartialOrd for StringRef {
 impl std::fmt::Display for StringRef {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.is_flat() {
-            write!(f, "{}", self.as_flat())
+            write!(f, "{}", self.as_flat_unchecked())
         } else {
             let mut it = RopeIter::new(self);
             while let Some(leaf) = it.next() {
-                write!(f, "{}", leaf.as_flat())?;
+                write!(f, "{}", leaf.as_flat_unchecked())?;
             }
             Ok(())
         }
@@ -796,12 +808,12 @@ impl std::fmt::Display for StringRef {
 impl std::fmt::Debug for StringRef {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.is_flat() {
-            write!(f, "{:?}", self.as_flat())
+            write!(f, "{:?}", self.as_flat_unchecked())
         } else {
             write!(f, "Rope(")?;
             let mut it = RopeIter::new(self);
             while let Some(leaf) = it.next() {
-                write!(f, "{:?}", leaf.as_flat())?;
+                write!(f, "{:?}", leaf.as_flat_unchecked())?;
             }
             write!(f, ")")
         }
@@ -896,7 +908,7 @@ pub(crate) fn JS_ConcatString3(
         .and_then(|mut s| {
             // str1 + str2 + str3
             s.push_str(str1.to_string_lossy().as_ref())
-                .and_then(|_| s.push_content(p.content()))
+                .and_then(|_| s.push_ref(&p))
                 .and_then(|_| s.push_str(str3.to_string_lossy().as_ref()))
                 .map(|_| s)
         })
@@ -985,7 +997,7 @@ fn string_define_own_property(
         if ob.class_id() == JS_CLASS_STRING {
             let s = ob.payload_string().unwrap();
             let len = s.len();
-            let nth_char = s.content().chars_since(idx as usize).next().map(|(_, c)| c);
+            let nth_char = s.iter_chars_from(idx as usize).next().map(|(_, c)| c);
 
             if idx >= len as u32 {
                 def!();
@@ -998,7 +1010,7 @@ fn string_define_own_property(
             if flags & JS_PROP_HAS_VALUE as i32 != 0 {
                 if let Some(p2) = val.as_string(true) {
                     let len2 = p2.len();
-                    let nth_char2 = p2.content().chars().next().map(|(_, c)| c);
+                    let nth_char2 = p2.iter_chars().next().map(|(_, c)| c);
                     if len2 != 1 {
                         fail!();
                     }
@@ -1029,7 +1041,7 @@ pub(crate) const js_string_exotic_methods: ClassExoticMethods = ClassExoticMetho
                 && let Some(s) = obj.as_string(true)
                 && idx < s.len() as u32
             {
-                let code = s.content().get(idx as usize).unwrap();
+                let code = s.get(idx as usize).unwrap();
                 return Ok(Some(JSPropertyDescriptor {
                     flags: JS_PROP_ENUMERABLE as _,
                     value: JSValue::make_string(ctx.create_string_from_char(code.into())?),

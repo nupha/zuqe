@@ -764,7 +764,7 @@ impl JSValue {
             ctx.compile_then_run(
                 caller_frame_idx,
                 this_obj,
-                s.content().encode_utf8_bytes(true).as_ref(),
+                s.encode_utf8_bytes(true).as_ref(),
                 "<string>",
                 eval_type,
                 eval_flags,

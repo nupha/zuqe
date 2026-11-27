@@ -465,7 +465,7 @@ impl JSValue {
                     Ok(JSValue::from(s.len() as u32))
                 } else if let Some(idx) = prop.to_small_int() {
                     // code point at idx
-                    if let Some(code) = s.content().get(idx as usize) {
+                    if let Some(code) = s.get(idx as usize) {
                         ctx.create_string_from_char(code.into())
                             .map(JSValue::make_string)
                     } else {

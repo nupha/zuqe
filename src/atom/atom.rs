@@ -149,6 +149,7 @@ impl Atom {
             Cow::Owned(
                 rt.atom_desc_string(self.id())
                     .unwrap()
+                    .as_flat_unchecked()
                     .content()
                     .encode_utf8(false)
                     .into_owned(),
@@ -194,7 +195,7 @@ impl Atom {
                 && matches!(self.const_kind(), AtomKind::GlobalSymbol | AtomKind::Symbol)
         } else {
             let s = rt.atom_desc_string(self.id()).unwrap();
-            !s.content().is_ident() && {
+            !s.is_ident() && {
                 let a = s.atom_info().unwrap();
                 let k = a.kind();
                 k == AtomKind::GlobalSymbol
@@ -244,7 +245,7 @@ impl Atom {
         }
 
         let s = ctx.rt().atom_desc_string(self.id()).unwrap();
-        let content = s.content();
+        let content = s.as_flat_unchecked().content();
 
         if content.is_empty() || content.is_ident() {
             return Ok(None);
@@ -295,7 +296,10 @@ impl Atom {
                 // ECMA CanonicalNumericIndexString primitive
                 let num = s.to_number(ctx);
                 let str_val = JSValue::from(num).to_string(ctx)?;
-                if s.content().eq(str_val.content()) {
+                if s.as_flat_unchecked()
+                    .content()
+                    .eq(str_val.as_flat_unchecked().content())
+                {
                     return Ok(Some(num));
                 }
             }
@@ -370,7 +374,7 @@ impl Atom {
             // missing descriptor must surface as an exception rather than
             // aborting the process before the exception can be raised.
             let s = self.desc_or_throw(ctx)?;
-            if s.content().is_ident() {
+            if s.is_ident() {
                 Self::CONST_empty_string.force_string(ctx)
             } else {
                 Ok(s)
@@ -391,7 +395,7 @@ impl Atom {
             if let AtomKind::String = atom_info.kind() {
                 // Per js specification, array length could be 2^32-1 in max,
                 // thus array index must be less than u32::MAX.
-                if let Some(n) = s.content().parse_u32()
+                if let Some(n) = s.as_flat_unchecked().content().parse_u32()
                     && n < u32::MAX
                 {
                     return Some(n);
@@ -411,7 +415,7 @@ impl Atom {
         } else {
             let s = rt.atom_desc_string(self.id()).unwrap();
             if let AtomKind::String = s.atom_info().unwrap().kind() {
-                return s.content().parse_i64();
+                return s.as_flat_unchecked().content().parse_i64();
             }
             None
         }
@@ -428,6 +432,7 @@ impl Atom {
         } else {
             f(rt.atom_desc_string(self.id())
                 .unwrap()
+                .as_flat_unchecked()
                 .content()
                 .encode_utf8(false))
         }
@@ -539,7 +544,7 @@ pub(crate) fn js_atom_concat_str(
     str1: &str,
 ) -> Result<Atom, i32> {
     let str_val = atom.force_string(ctx)?;
-    let astr = str_val.content().encode_utf8(false);
+    let astr = str_val.encode_utf8(false);
 
     let mut buf = String::new();
     buf.try_reserve_exact(astr.len() + str1.len())

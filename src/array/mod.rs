@@ -472,7 +472,7 @@ impl Array {
                     .map_err(|_| ctx.throw_out_of_memory())?;
 
                 for v in arr_data.values().iter().filter(|v| !v.is_undefined()) {
-                    slots.push((*v, v.to_string(ctx)?.content().clone()));
+                    slots.push((*v, v.to_string(ctx)?.flatten_data()));
                 }
 
                 sort_values_default(&mut slots);
@@ -536,7 +536,7 @@ impl Array {
                         undefined_count += 1;
                     } else {
                         let s = v.to_string(ctx)?;
-                        slots.push((v, s.content().clone()));
+                        slots.push((v, s.flatten_data()));
                     }
                 } else if first_missing.is_none() {
                     first_missing.replace(i as usize);

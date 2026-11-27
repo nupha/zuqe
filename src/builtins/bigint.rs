@@ -34,7 +34,7 @@ pub(crate) fn to_big_int(ctx: &mut ScopedContext, val: JSValue) -> JSResult {
         }
         crate::JSValueTag::String => {
             let s = unsafe { val.as_string_unchecked() };
-            let text = s.content().encode_utf8(false);
+            let text = s.encode_utf8(false);
             match crate::bigint::string_to_bigint_decimal(ctx, &text) {
                 Some(b) => Ok(JSValue::make_bigint(b)),
                 None => Err(ctx.throw_syntax_error("Cannot convert a string to a BigInt")),

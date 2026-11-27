@@ -148,7 +148,7 @@ fn js_json_parse(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
 
     // Extract source string for reviver context (json-parse-with-source)
     let source_bytes: String =
-        String::from_utf8_lossy(s.content().encode_utf8_bytes(true).as_ref()).to_string();
+        String::from_utf8_lossy(s.encode_utf8_bytes(true).as_ref()).to_string();
 
     let mut obj;
     let mut record = JSONParseRecord::default();
@@ -157,7 +157,7 @@ fn js_json_parse(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     {
         let mut cp = ctx.ctx_ptr;
         let child_scope = cp.new_scope();
-        let source = s.content().encode_utf8_bytes(true);
+        let source = s.encode_utf8_bytes(true);
 
         let mut parser = JSParseState::new_for_json(child_scope, &source, "<input>");
         parser.ext_json = false;
@@ -220,7 +220,7 @@ fn js_json_isRawJSON(_ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
 
 fn js_json_rawJSON(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let str = cc.arg(0).to_string(ctx)?;
-    let content = str.content().encode_utf8_bytes(true);
+    let content = str.encode_utf8_bytes(true);
     let bytes = content.as_ref();
 
     // Spec: empty string → SyntaxError

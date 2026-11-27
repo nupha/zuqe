@@ -92,10 +92,10 @@ fn js_symbol_toString(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     };
 
     // formatted as 'Symbol(XXX)'
-    let repr = if sym.content().is_ident() {
+    let repr = if sym.is_ident() {
         "Symbol()".to_string()
     } else {
-        format!("Symbol({})", sym.content().encode_utf8(false))
+        format!("Symbol({})", sym.encode_utf8(false))
     };
     ctx.create_string_from_utf8(repr.into_bytes())
         .map(JSValue::make_string)
@@ -112,7 +112,7 @@ fn js_symbol_get_description(ctx: &mut ScopedContext, cc: CallContext) -> JSResu
     let Some(sym) = cc.this().as_symbol(true) else {
         return Err(ctx.throw_type_error_not_a_symbol());
     };
-    if sym.content().is_ident() {
+    if sym.is_ident() {
         Ok(JSValue::UNDEFINED)
     } else {
         Ok(JSValue::make_string(sym))

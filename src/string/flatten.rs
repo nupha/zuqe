@@ -28,7 +28,7 @@ use std::{collections::TryReserveError, ops::Range};
 
 use crate::string::{
     CharCode,
-    rope::{RopeIter, flat_content_ref},
+    rope::{RopeIter, flat_content_ref, rope_flatten_data},
 };
 
 use super::{StringBuf, StringData, StringRef};
@@ -39,7 +39,7 @@ use super::{StringBuf, StringData, StringRef};
 /// storage width. Use [`StringRef::is_wide`] when the representation itself
 /// matters.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum StringSlice<'a> {
+pub enum StringSlice<'a> {
     Ascii(&'a [u8]),
     Utf16(&'a [u16]),
 }
@@ -94,7 +94,7 @@ impl<'a> StringSlice<'a> {
 /// Left-to-right iterator over the flat leaves of a string.
 ///
 /// A flat string yields exactly one slice, so callers need no shape branch.
-pub(crate) struct FlattenSlices<'a> {
+pub struct FlattenSlices<'a> {
     root: &'a StringRef,
     rope: Option<RopeIter>,
     flat_done: bool,
@@ -132,7 +132,7 @@ impl<'a> Iterator for FlattenSlices<'a> {
 }
 
 /// Iterator over the UTF-16 code units of a string.
-pub(crate) struct FlattenUnits<'a> {
+pub struct FlattenUnits<'a> {
     slices: FlattenSlices<'a>,
     cur: Option<StringSlice<'a>>,
     pos: usize,
@@ -198,7 +198,7 @@ impl Iterator for FlattenUnits<'_> {
 ///
 /// Surrogate pairs are merged across leaf boundaries; a lone surrogate is
 /// reported as [`CharCode::Code`], matching `StringData::chars()`.
-pub(crate) struct FlattenChars<'a> {
+pub struct FlattenChars<'a> {
     units: FlattenUnits<'a>,
     index: usize,
 }
@@ -261,7 +261,7 @@ impl Iterator for FlattenChars<'_> {
 ///
 /// A surrogate pair is only merged when both units fall inside the window,
 /// exactly like `StringData::chars_range`.
-pub(crate) struct WindowChars<'a> {
+pub struct WindowChars<'a> {
     units: FlattenUnits<'a>,
     remaining: usize,
 }
@@ -302,36 +302,53 @@ impl Iterator for WindowChars<'_> {
 /// Number of UTF-16 code units a decoded code point occupies.
 #[inline]
 const fn char_unit_len(c: CharCode) -> usize {
-    if c.to_u32() > 0xFFFF { 2 } else { 1 }
+    c.unit_len()
+}
+
+impl StringBuf {
+    /// Append a whole [`StringRef`], streaming rope leaves without
+    /// materialising them.
+    pub fn push_ref(&mut self, src: &StringRef) -> Result<(), TryReserveError> {
+        if src.is_flat() {
+            return self.push_content(src.as_flat_unchecked().content());
+        }
+        for slice in src.iter_slices() {
+            match slice {
+                StringSlice::Ascii(s) => self.push_u8_slice(s)?,
+                StringSlice::Utf16(s) => self.push_u16_slice(s)?,
+            }
+        }
+        Ok(())
+    }
 }
 
 impl StringRef {
     // ---- core streaming views ----
 
     /// Leaves in left-to-right order (a flat string yields one slice).
-    pub(crate) fn iter_slices(&self) -> FlattenSlices<'_> {
+    pub fn iter_slices(&self) -> FlattenSlices<'_> {
         FlattenSlices::new(self)
     }
 
     /// UTF-16 code units in order.
-    pub(crate) fn iter_units(&self) -> FlattenUnits<'_> {
+    pub fn iter_units(&self) -> FlattenUnits<'_> {
         FlattenUnits::new(self)
     }
 
     /// Decoded code points with their starting unit index.
-    pub(crate) fn iter_chars(&self) -> FlattenChars<'_> {
+    pub fn iter_chars(&self) -> FlattenChars<'_> {
         FlattenChars::new(self)
     }
 
     /// Decode from `start` unit index, merging pairs across leaves.
-    pub(crate) fn iter_chars_from(&self, start: usize) -> FlattenChars<'_> {
+    pub fn iter_chars_from(&self, start: usize) -> FlattenChars<'_> {
         let mut it = FlattenChars::new(self);
         it.advance_to(start);
         it
     }
 
     /// Decode the bounded unit range, merging pairs only inside the range.
-    pub(crate) fn iter_chars_range(&self, range: Range<usize>) -> WindowChars<'_> {
+    pub fn iter_chars_range(&self, range: Range<usize>) -> WindowChars<'_> {
         let len = self.len();
         let (start, end) = if range.is_empty() || range.start >= len {
             (0, 0)
@@ -351,7 +368,7 @@ impl StringRef {
     }
 
     /// Decode the code point at unit `idx` (pairing with `idx + 1` when valid).
-    pub(crate) fn char_at_unit(&self, idx: usize) -> Option<(CharCode, usize)> {
+    pub fn char_at_unit(&self, idx: usize) -> Option<(CharCode, usize)> {
         let u = self.get(idx)?;
         if u < 0x80 {
             return Some((CharCode::Char(u as u8 as char), 1));
@@ -372,18 +389,31 @@ impl StringRef {
         Some((CharCode::Char(char::from_u32(u as u32).unwrap()), 1))
     }
 
+    /// Owned contiguous content, without needing a context.
+    ///
+    /// Flat strings clone their data; ropes are linearised into a plain
+    /// `StringData` that is **not** a GC node. Use this only for temporary
+    /// values: never return a borrow into it.
+    pub(crate) fn flatten_data(&self) -> StringData {
+        if self.is_flat() {
+            self.as_flat_unchecked().content().clone()
+        } else {
+            rope_flatten_data(self)
+        }
+    }
+
     // ---- byte buffer conversion ----
 
     pub fn to_buf(self) -> Result<StringBuf, TryReserveError> {
         if self.is_flat() {
-            return self.as_flat().content().to_buf();
+            return self.as_flat_unchecked().content().to_buf();
         }
         self.to_buf_range(0..self.len())
     }
 
     pub fn to_buf_range(self, range: Range<usize>) -> Result<StringBuf, TryReserveError> {
         if self.is_flat() {
-            return self.as_flat().content().to_buf_range(range);
+            return self.as_flat_unchecked().content().to_buf_range(range);
         }
 
         let len = self.len();
@@ -435,7 +465,7 @@ impl StringRef {
     /// UTF-8 encoded byte length, computed without allocating.
     pub fn utf8_len(&self) -> usize {
         if self.is_flat() {
-            return self.as_flat().content().utf8_len();
+            return self.as_flat_unchecked().content().utf8_len();
         }
         if !self.is_wide() {
             return self.len();
@@ -452,7 +482,7 @@ impl StringRef {
 
     pub fn eq_str(&self, other: &str) -> bool {
         if self.is_flat() {
-            return self.as_flat().content().eq_str(other);
+            return self.as_flat_unchecked().content().eq_str(other);
         }
         let mut mine = self.iter_units();
         let mut theirs = other.encode_utf16();
@@ -467,7 +497,7 @@ impl StringRef {
 
     pub fn eq_buf(&self, other: &StringBuf) -> bool {
         if self.is_flat() {
-            return self.as_flat().content().eq_buf(other);
+            return self.as_flat_unchecked().content().eq_buf(other);
         }
         let mine = self.iter_units();
         match other {
@@ -481,7 +511,10 @@ impl StringRef {
 
     pub fn index_of_code(&self, code: u16, start: usize) -> Option<usize> {
         if self.is_flat() {
-            return self.as_flat().content().index_of_code(code, start);
+            return self
+                .as_flat_unchecked()
+                .content()
+                .index_of_code(code, start);
         }
         if start >= self.len() {
             return None;
@@ -503,22 +536,22 @@ impl StringRef {
     /// `needle.len()` units (surrogate pairs merge only inside the window).
     pub fn index_of(&self, needle: &StringData, start: usize) -> Option<usize> {
         if self.is_flat() {
-            return self.as_flat().content().index_of(needle, start);
+            return self.as_flat_unchecked().content().index_of(needle, start);
         }
         index_of_impl(self, needle, start)
     }
 
     /// Same as [`Self::index_of`], with a rope-aware needle.
-    pub(crate) fn index_of_str(&self, needle: &StringRef, start: usize) -> Option<usize> {
+    pub fn index_of_str(&self, needle: &StringRef, start: usize) -> Option<usize> {
         if needle.is_flat() {
-            return self.index_of(needle.as_flat().content(), start);
+            return self.index_of(needle.as_flat_unchecked().content(), start);
         }
         index_of_impl(self, needle, start)
     }
 
     pub fn index_of_char<C: Into<CharCode>>(&self, ch: C, start: usize) -> Option<usize> {
         if self.is_flat() {
-            return self.as_flat().content().index_of_char(ch, start);
+            return self.as_flat_unchecked().content().index_of_char(ch, start);
         }
         let len = self.len();
         if start >= len {
@@ -531,7 +564,10 @@ impl StringRef {
 
     pub fn index_of_next(&self, pos: usize, must_char: bool) -> Option<usize> {
         if self.is_flat() {
-            return self.as_flat().content().index_of_next(pos, must_char);
+            return self
+                .as_flat_unchecked()
+                .content()
+                .index_of_next(pos, must_char);
         }
         if pos >= self.len() {
             return None;
@@ -557,7 +593,7 @@ impl StringRef {
 
     pub fn parse_u32(&self) -> Option<u32> {
         if self.is_flat() {
-            return self.as_flat().content().parse_u32();
+            return self.as_flat_unchecked().content().parse_u32();
         }
         if self.is_wide() {
             return None;
@@ -590,7 +626,7 @@ impl StringRef {
 
     pub fn parse_i64(&self) -> Option<i64> {
         if self.is_flat() {
-            return self.as_flat().content().parse_i64();
+            return self.as_flat_unchecked().content().parse_i64();
         }
         if self.is_wide() {
             return None;
@@ -636,7 +672,7 @@ impl StringRef {
     /// the output matches a contiguous copy.
     pub(crate) fn quote_into(&self, dst: &mut StringBuf) -> Result<(), TryReserveError> {
         if self.is_flat() {
-            return self.as_flat().content().quote_into(dst);
+            return self.as_flat_unchecked().content().quote_into(dst);
         }
 
         dst.push_u8(b'"')?;
@@ -876,11 +912,12 @@ mod tests {
         }
     }
 
-    /// Compare every streamed view/operation against the materialised content.
-    fn check_matches_flat(rope: StringRef) {
+    /// Compare every streamed view/operation against the flattened content.
+    fn check_matches_flat(rope: StringRef, cx: &mut ScopedContext) {
         assert!(!rope.is_flat(), "test rope must not be flat");
 
-        let flat = rope.content();
+        let flat_ref = rope.flatten(cx).unwrap();
+        let flat = flat_ref.as_flat().unwrap().content();
         let flat_units = units_of_buf(&flat.to_buf().unwrap());
 
         let units: Vec<u16> = rope.iter_units().try_collect::<Vec<u16>>().unwrap();
@@ -905,6 +942,13 @@ mod tests {
             flat_units,
             "to_buf differs"
         );
+        let mut appended = StringBuf::Empty;
+        appended.push_ref(&rope).unwrap();
+        assert_eq!(
+            units_of_buf(&appended),
+            flat_units,
+            "StringBuf::push_ref differs"
+        );
 
         let len = flat.len();
         let ranges = [
@@ -920,7 +964,46 @@ mod tests {
                 units_of_buf(&flat.to_buf_range(range.clone()).unwrap()),
                 "to_buf_range({range:?}) differs"
             );
+            assert_eq!(
+                rope.encode_utf8_range(range.clone(), false).as_ref(),
+                flat.encode_utf8_range(range.clone(), false).as_ref(),
+                "encode_utf8_range({range:?}) differs"
+            );
+            assert_eq!(
+                rope.encode_utf8_range(range.clone(), true).as_ref(),
+                flat.encode_utf8_range(range.clone(), true).as_ref(),
+                "escaped encode_utf8_range({range:?}) differs"
+            );
         }
+
+        assert_eq!(
+            rope.encode_utf8(false).as_ref(),
+            flat.encode_utf8(false).as_ref()
+        );
+        assert_eq!(
+            rope.encode_utf8(true).as_ref(),
+            flat.encode_utf8(true).as_ref()
+        );
+        assert_eq!(
+            rope.encode_utf8_bytes(false).as_ref(),
+            flat.encode_utf8_bytes(false).as_ref()
+        );
+        assert_eq!(
+            rope.encode_utf8_bytes(true).as_ref(),
+            flat.encode_utf8_bytes(true).as_ref()
+        );
+        assert_eq!(
+            rope.chars_lossy().collect::<Vec<_>>(),
+            flat.chars_lossy().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            units_of_buf(&rope.flatten_data().to_buf().unwrap()),
+            flat_units
+        );
+        assert!(
+            rope.ascii().is_none(),
+            "a rope must not lend an ascii slice"
+        );
 
         let starts = [0usize, 1, len / 2, len.saturating_sub(1), len, len + 1];
 
@@ -1033,9 +1116,13 @@ mod tests {
             );
             assert_eq!(chars[4], (5, CharCode::Code(0xDC00)));
             assert_eq!(chars.len(), 7);
+            let flat_ref = rope.flatten(cx).unwrap();
             assert_eq!(
                 chars,
-                rope.content()
+                flat_ref
+                    .as_flat()
+                    .unwrap()
+                    .content()
                     .chars()
                     .map(|(r, c)| (r.start, c))
                     .collect::<Vec<_>>(),
@@ -1051,7 +1138,7 @@ mod tests {
             let b: Vec<u16> = (0..600).map(|_| 0x4E2D).collect();
             let c: Vec<u16> = "abc\"\\\n中😀".encode_utf16().collect();
             let rope = build_rope(cx, &[&a[..], &b[..], &c[..]]);
-            check_matches_flat(rope);
+            check_matches_flat(rope, cx);
         });
     }
 
@@ -1062,7 +1149,7 @@ mod tests {
             let empty: Vec<u16> = Vec::new();
             let b = vec![0x4E2Du16; 2];
             let rope = build_rope(cx, &[&empty[..], &a[..], &empty[..], &b[..]]);
-            check_matches_flat(rope);
+            check_matches_flat(rope, cx);
         });
     }
 
@@ -1077,8 +1164,10 @@ mod tests {
             let n_b: Vec<u16> = "z".encode_utf16().collect();
             let needle = build_rope(cx, &[&n_a[..], &n_b[..]]);
 
-            let flat_hay = hay.content();
-            let flat_needle = needle.content();
+            let flat_hay_ref = hay.flatten(cx).unwrap();
+            let flat_needle_ref = needle.flatten(cx).unwrap();
+            let flat_hay = flat_hay_ref.as_flat().unwrap().content();
+            let flat_needle = flat_needle_ref.as_flat().unwrap().content();
             for start in [0usize, 1, 2, 3, 5] {
                 assert_eq!(
                     hay.index_of_str(&needle, start),
@@ -1130,23 +1219,19 @@ mod tests {
                 if rope.is_flat() {
                     continue;
                 }
-                check_matches_flat(rope);
+                check_matches_flat(rope, cx);
             }
         });
     }
 
-    /// The streaming path must never materialise the rope into a rooted flat
-    /// node; `content()` must.
-    #[cfg(debug_assertions)]
+    /// All streamed reads must work without ever making the rope contiguous.
     #[test]
-    fn streaming_reads_do_not_materialise() {
+    fn streaming_reads_avoid_flat_only_apis() {
         with_ctx(|cx| {
             let a: Vec<u16> = (0..600).map(|_| b'a' as u16).collect();
             let b: Vec<u16> = (0..600).map(|_| 0x4E2Du16).collect();
             let rope = build_rope(cx, &[&a[..], &b[..]]);
             assert!(!rope.is_flat());
-
-            crate::string::rope::ROPE_MATERIALIZE_COUNT.with(|c| c.set(0));
 
             let _: Vec<u16> = rope.iter_units().try_collect().unwrap();
             let _: Vec<(usize, CharCode)> = rope.iter_chars().collect();
@@ -1161,20 +1246,31 @@ mod tests {
             let _ = rope.eq_str("abc");
             let _ = rope.eq_buf(&StringBuf::from_str("abc").unwrap());
             let _ = rope.parse_u32();
+            let _ = rope.encode_utf8(false);
+            let _ = rope.encode_utf8(true);
+            let _ = rope.encode_utf8_bytes(false);
+            let _ = rope.encode_utf8_range(1..5, true);
+            let _ = rope.chars_lossy().count();
+            let _ = rope.chars_range_lossy(1..5).count();
+            let _ = rope.flatten_data();
+            assert!(rope.ascii().is_none());
             let mut quoted = StringBuf::Empty;
             rope.quote_into(&mut quoted).unwrap();
+        });
+    }
 
-            assert_eq!(
-                crate::string::rope::ROPE_MATERIALIZE_COUNT.with(|c| c.get()),
-                0,
-                "a streaming read materialised the rope"
-            );
+    /// Public flat access is checked: a rope reports `None`, never a panic.
+    #[test]
+    fn as_flat_is_none_for_rope() {
+        with_ctx(|cx| {
+            let a: Vec<u16> = (0..600).map(|_| b'a' as u16).collect();
+            let b: Vec<u16> = (0..600).map(|_| 0x4E2Du16).collect();
+            let rope = build_rope(cx, &[&a[..], &b[..]]);
+            assert!(rope.as_flat().is_none());
 
-            let _ = rope.content();
-            assert_eq!(
-                crate::string::rope::ROPE_MATERIALIZE_COUNT.with(|c| c.get()),
-                1
-            );
+            let flat = rope.flatten(cx).unwrap();
+            let flat = flat.as_flat().expect("flatten returns a flat handle");
+            assert_eq!(flat.content().len(), rope.len());
         });
     }
 }

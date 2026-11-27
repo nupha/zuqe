@@ -58,17 +58,6 @@ pub(crate) const ROPE_MAX_DEPTH: u8 = 60;
 /// O(n² / `ROPE_CONSOLIDATE_LEAVES`), which is negligible for practical sizes.
 pub(crate) const ROPE_CONSOLIDATE_LEAVES: u32 = 512;
 
-// Debug-only count of rope→flat materialisations done by
-// `StringRef::content`. The streaming read path must never bump this; tests use
-// it to prove that.
-//
-// Thread-local (not a process-wide atomic): a runtime is thread-confined, and
-// tests otherwise observe each other's materialisations.
-#[cfg(debug_assertions)]
-thread_local! {
-    pub(crate) static ROPE_MATERIALIZE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 /// The rope tree node. Lives as its own GC object (`RopeImpl`), on a par with
 /// `StringImpl`. Its `left`/`right` children reuse `StringRef`, which can in
 /// turn be flat or another rope.
@@ -107,12 +96,6 @@ impl RopeImpl {
     ) {
         self.flat.set(Some(s));
         ctx.bind_node(owner, s.node_ptr());
-    }
-
-    /// Same store for a flat node allocated with `gc_alloc_root`: a ROOT node
-    /// is permanent, so it needs no generational barrier.
-    pub(crate) fn set_flat_root(&self, s: GcRef<StringImpl>) {
-        self.flat.set(Some(s));
     }
 }
 
@@ -349,7 +332,7 @@ pub(crate) fn string_ref_cmp(a: &StringRef, b: &StringRef) -> Ordering {
 /// Random character access over a rope, O(depth).
 pub(crate) fn string_ref_get(node: &StringRef, idx: usize) -> Option<u16> {
     if node.is_flat() {
-        node.as_flat().content().get(idx)
+        node.as_flat_unchecked().get(idx)
     } else {
         let ri = node.as_rope();
         let llen = ri.left.len();
@@ -373,7 +356,7 @@ pub(crate) fn rope_flatten_data(node: &StringRef) -> StringData {
 fn rec_collect(node: &StringRef, buf: &mut StringBuf) {
     if node.is_flat() {
         // push_content appends the leaf's bytes (promoting width if needed).
-        let _ = buf.push_content(node.as_flat().content());
+        let _ = buf.push_content(node.as_flat_unchecked().content());
     } else {
         let ri = node.as_rope();
         if let Some(f) = ri.flat.get() {

@@ -6,13 +6,8 @@ use std::{cell::Cell, ptr::NonNull};
 use gc_lite::{GcHead, GcTrace, GcTraceCtx};
 
 use crate::{
-    GcBind,
-    class::ClassID,
-    context::ScopedContext,
-    error::JSResult,
-    function::CallContext,
-    object::Object,
-    value::JSValue,
+    GcBind, class::ClassID, context::ScopedContext, error::JSResult, function::CallContext,
+    object::Object, value::JSValue,
 };
 
 use super::{call_iterator_next, iterator_close, make_iterator_next_result};

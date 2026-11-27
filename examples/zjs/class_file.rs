@@ -126,7 +126,7 @@ pub(super) fn js_file_puts(ctx: &mut ScopedContext, cc: CallContext) -> JSResult
         let mut fdesc = fd.borrow_mut();
         for arg in cc.arguments() {
             let s = arg.to_string(ctx)?;
-            let s = s.content().encode_utf8(false);
+            let s = s.encode_utf8(false);
 
             match &mut *fdesc {
                 FileDesc::File(f) => {
@@ -149,7 +149,7 @@ pub(super) fn js_file_puts(ctx: &mut ScopedContext, cc: CallContext) -> JSResult
     } else {
         for arg in cc.arguments() {
             let s = arg.to_string(ctx)?;
-            let s = s.content().encode_utf8(false);
+            let s = s.encode_utf8(false);
             std::io::stdout()
                 .write_all(s.as_bytes())
                 .map_err(|e| ctx.throw_internal_error(&e.to_string()))?;

@@ -13,24 +13,24 @@ use std::{
 
 use gc_lite::{GcTrace, GcTraceCtx};
 use zuqe_zapi::ffi::{
-    ZQ_ABI_VERSION, ZQ_API_VERSION, ZQ_BUF_ARRAY_BUFFER, ZQ_BUF_DATAVIEW, ZQ_BUF_NONE, ZQ_BUF_SHARED_ARRAY_BUFFER,
-    ZQ_BUF_TYPED_ARRAY_BIGINT64, ZQ_BUF_TYPED_ARRAY_BIGUINT64, ZQ_BUF_TYPED_ARRAY_FLOAT16,
-    ZQ_BUF_TYPED_ARRAY_FLOAT32, ZQ_BUF_TYPED_ARRAY_FLOAT64, ZQ_BUF_TYPED_ARRAY_INT8,
-    ZQ_BUF_TYPED_ARRAY_INT16, ZQ_BUF_TYPED_ARRAY_INT32, ZQ_BUF_TYPED_ARRAY_UINT8,
-    ZQ_BUF_TYPED_ARRAY_UINT8C, ZQ_BUF_TYPED_ARRAY_UINT16, ZQ_BUF_TYPED_ARRAY_UINT32,
-    ZQ_CONST_VALUE_SLOT_COUNT, ZQ_CONST_VALUE_SLOT_EXCEPTION, ZQ_CONST_VALUE_SLOT_FALSE,
-    ZQ_CONST_VALUE_SLOT_INFINITY, ZQ_CONST_VALUE_SLOT_MINUS_INFINITY, ZQ_CONST_VALUE_SLOT_NAN,
-    ZQ_CONST_VALUE_SLOT_NULL, ZQ_CONST_VALUE_SLOT_TRUE, ZQ_CONST_VALUE_SLOT_UNDEFINED,
-    ZQ_CONST_VALUE_SLOT_ZERO, ZQ_FIELD_BOOL, ZQ_FIELD_FLOAT, ZQ_FIELD_FUNC, ZQ_FIELD_GETSET,
-    ZQ_FIELD_INT, ZQ_FIELD_STR, ZQ_FIELD_UNDEFINED, ZQ_MEMBER_BOOL, ZQ_MEMBER_FLOAT,
-    ZQ_MEMBER_GETSET, ZQ_MEMBER_INT, ZQ_MEMBER_METHOD, ZQ_MEMBER_STR, ZQ_MEMBER_UNDEFINED,
-    ZQ_PROP_CONFIGURABLE, ZQ_PROP_ENUMERABLE, ZQ_PROP_KIND_ACCESSOR, ZQ_PROP_KIND_DATA,
-    ZQ_PROP_WRITABLE, ZQ_VALUE_TYPE_BIGINT, ZQ_VALUE_TYPE_BOOL, ZQ_VALUE_TYPE_EXCEPTION,
-    ZQ_VALUE_TYPE_FUNCTION, ZQ_VALUE_TYPE_NULL, ZQ_VALUE_TYPE_NUMBER, ZQ_VALUE_TYPE_OBJECT,
-    ZQ_VALUE_TYPE_STRING, ZQ_VALUE_TYPE_SYMBOL, ZQ_VALUE_TYPE_UNDEFINED, ZqApi, ZqBodyFn,
-    ZqCallInfoS, ZqClassDef, ZqDropFn, ZqFieldDef, ZqGcTraceCtxS, ZqGcTraceFn, ZqJobRunFn,
-    ZqJobTraceFn, ZqMemberDef, ZqPromiseCapabilityS, ZqPropertyDescriptorS, ZqRawCtx, ZqRawValue,
-    ZqRuntime, ZqWakeHandleS,
+    ZQ_ABI_VERSION, ZQ_API_VERSION, ZQ_BUF_ARRAY_BUFFER, ZQ_BUF_DATAVIEW, ZQ_BUF_NONE,
+    ZQ_BUF_SHARED_ARRAY_BUFFER, ZQ_BUF_TYPED_ARRAY_BIGINT64, ZQ_BUF_TYPED_ARRAY_BIGUINT64,
+    ZQ_BUF_TYPED_ARRAY_FLOAT16, ZQ_BUF_TYPED_ARRAY_FLOAT32, ZQ_BUF_TYPED_ARRAY_FLOAT64,
+    ZQ_BUF_TYPED_ARRAY_INT8, ZQ_BUF_TYPED_ARRAY_INT16, ZQ_BUF_TYPED_ARRAY_INT32,
+    ZQ_BUF_TYPED_ARRAY_UINT8, ZQ_BUF_TYPED_ARRAY_UINT8C, ZQ_BUF_TYPED_ARRAY_UINT16,
+    ZQ_BUF_TYPED_ARRAY_UINT32, ZQ_CONST_VALUE_SLOT_COUNT, ZQ_CONST_VALUE_SLOT_EXCEPTION,
+    ZQ_CONST_VALUE_SLOT_FALSE, ZQ_CONST_VALUE_SLOT_INFINITY, ZQ_CONST_VALUE_SLOT_MINUS_INFINITY,
+    ZQ_CONST_VALUE_SLOT_NAN, ZQ_CONST_VALUE_SLOT_NULL, ZQ_CONST_VALUE_SLOT_TRUE,
+    ZQ_CONST_VALUE_SLOT_UNDEFINED, ZQ_CONST_VALUE_SLOT_ZERO, ZQ_FIELD_BOOL, ZQ_FIELD_FLOAT,
+    ZQ_FIELD_FUNC, ZQ_FIELD_GETSET, ZQ_FIELD_INT, ZQ_FIELD_STR, ZQ_FIELD_UNDEFINED, ZQ_MEMBER_BOOL,
+    ZQ_MEMBER_FLOAT, ZQ_MEMBER_GETSET, ZQ_MEMBER_INT, ZQ_MEMBER_METHOD, ZQ_MEMBER_STR,
+    ZQ_MEMBER_UNDEFINED, ZQ_PROP_CONFIGURABLE, ZQ_PROP_ENUMERABLE, ZQ_PROP_KIND_ACCESSOR,
+    ZQ_PROP_KIND_DATA, ZQ_PROP_WRITABLE, ZQ_VALUE_TYPE_BIGINT, ZQ_VALUE_TYPE_BOOL,
+    ZQ_VALUE_TYPE_EXCEPTION, ZQ_VALUE_TYPE_FUNCTION, ZQ_VALUE_TYPE_NULL, ZQ_VALUE_TYPE_NUMBER,
+    ZQ_VALUE_TYPE_OBJECT, ZQ_VALUE_TYPE_STRING, ZQ_VALUE_TYPE_SYMBOL, ZQ_VALUE_TYPE_UNDEFINED,
+    ZqApi, ZqBodyFn, ZqCallInfoS, ZqClassDef, ZqDropFn, ZqFieldDef, ZqGcTraceCtxS, ZqGcTraceFn,
+    ZqJobRunFn, ZqJobTraceFn, ZqMemberDef, ZqPromiseCapabilityS, ZqPropertyDescriptorS, ZqRawCtx,
+    ZqRawValue, ZqRuntime, ZqWakeHandleS,
 };
 
 /// The oldest extension ABI this host still loads.
@@ -167,7 +167,7 @@ unsafe extern "C" fn zapi_read_string_utf8(
     if buf.is_null() {
         return remaining as i32;
     }
-    let bytes = sr.content().encode_utf8_bytes(false);
+    let bytes = sr.encode_utf8_bytes(false);
     let n = remaining.min(buf_len);
     if n > 0 {
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr().add(start), buf, n) };
@@ -1367,7 +1367,7 @@ unsafe extern "C" fn zapi_new_builtin_function(
     let name_val = JSValue(name, std::marker::PhantomData);
     let func_name = name_val
         .to_string(ctx)
-        .map(|s| s.content().encode_utf8(false).to_string())
+        .map(|s| s.encode_utf8(false).to_string())
         .unwrap_or_default();
 
     match ctx.create_native_function(cb, &func_name, 0, token as _) {
@@ -2390,7 +2390,7 @@ mod class_registration_tests {
             let proto = scope.class_proto(class_id).ok_or(-1)?;
             let v = proto.get_property_str(&mut scope, "TAG").map_err(|_| -1)?;
             let s = v.to_string(&mut scope).map_err(|_| -1)?;
-            Ok::<_, i32>(s.content().encode_utf8(false).to_string())
+            Ok::<_, i32>(s.encode_utf8(false).to_string())
         })?;
         assert_eq!(text, "owned-tag");
         Ok(())

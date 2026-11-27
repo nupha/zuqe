@@ -815,7 +815,7 @@ mod tests {
         .unwrap();
 
         let string = res.as_string(false).unwrap();
-        let content = string.content().encode_utf8(false);
+        let content = string.encode_utf8(false);
         assert_eq!(
             content.as_ref(),
             "length,name,prototype|2|f|true|false|false|true|true",

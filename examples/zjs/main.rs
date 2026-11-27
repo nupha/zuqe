@@ -503,10 +503,10 @@ fn get_attr_type(ctx: &mut ScopedContext, attrs: JSValue) -> Option<String> {
     if !attrs.is_object() {
         return None;
     }
-    attrs.get_property_str(ctx, "type").ok().and_then(|v| {
-        v.as_string(true)
-            .map(|s| s.content().encode_utf8(false).to_string())
-    })
+    attrs
+        .get_property_str(ctx, "type")
+        .ok()
+        .and_then(|v| v.as_string(true).map(|s| s.encode_utf8(false).to_string()))
 }
 
 /// Escape a string for use as a JS string literal (double-quoted).

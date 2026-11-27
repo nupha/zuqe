@@ -864,7 +864,7 @@ fn parse_use_grouping(ctx: &mut ScopedContext, v: JSValue) -> Result<UseGrouping
         });
     }
     if let Some(s) = v.as_string(false) {
-        let s = s.content().encode_utf8(false);
+        let s = s.encode_utf8(false);
         return match s.as_ref() {
             "always" => Ok(UseGrouping::Always),
             "min2" => Ok(UseGrouping::Min2),
@@ -1262,7 +1262,7 @@ fn exact_string_parts(this: &NumberFormatData, v: JSValue) -> Option<Result<Vec<
         return None;
     }
     let s = v.as_string(false)?;
-    let s = s.content().encode_utf8(false);
+    let s = s.encode_utf8(false);
     let (negative, d) = parse_decimal_string(&s)?;
     Some(format_parts_exact(this, negative, d))
 }

@@ -532,7 +532,7 @@ impl ModuleDef {
             let str2 = b.export_name.force_string(ctx);
 
             match (str1, str2) {
-                (Ok(str1), Ok(str2)) => str1.content().cmp(str2.content()),
+                (Ok(str1), Ok(str2)) => str1.cmp(&str2),
                 _ => {
                     // XXX: raise an error ?
                     Ordering::Equal

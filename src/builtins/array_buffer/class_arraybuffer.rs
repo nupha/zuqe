@@ -57,8 +57,12 @@ fn js_array_buffer_get_immutable(ctx: &mut ScopedContext, cc: CallContext) -> JS
         return Err(ctx.throw_type_error("not an object"));
     };
     match obj.class_id() {
-        JS_CLASS_ARRAY_BUFFER => Ok(JSValue::from(ArrayBuffer(obj.gc_ref()).payload().is_immutable())),
-        JS_CLASS_SHARED_ARRAY_BUFFER => Err(ctx.throw_type_error("SharedArrayBuffer does not have immutable")),
+        JS_CLASS_ARRAY_BUFFER => Ok(JSValue::from(
+            ArrayBuffer(obj.gc_ref()).payload().is_immutable(),
+        )),
+        JS_CLASS_SHARED_ARRAY_BUFFER => {
+            Err(ctx.throw_type_error("SharedArrayBuffer does not have immutable"))
+        }
         _ => Err(ctx.throw_type_error_invalid_class(JS_CLASS_ARRAY_BUFFER)),
     }
 }
@@ -120,9 +124,9 @@ fn js_array_buffer_slice(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         // must test again because of side effects
         ab.payload().ensure_attached(ctx)?;
 
-        let src_data = ab.payload().with_bytes(|src| {
-            src[start as usize..(start + new_len) as usize].to_vec()
-        });
+        let src_data = ab
+            .payload()
+            .with_bytes(|src| src[start as usize..(start + new_len) as usize].to_vec());
         new_ab.payload_mut().with_bytes_mut(|dst| {
             dst[..src_data.len()].copy_from_slice(&src_data);
         });
@@ -269,7 +273,9 @@ fn js_array_buffer_slice_to_immutable(ctx: &mut ScopedContext, cc: CallContext) 
         return Err(ctx.throw_range_error("invalid array buffer length"));
     }
 
-    let src = ab.payload().with_bytes(|b| b[first..first + new_len].to_vec());
+    let src = ab
+        .payload()
+        .with_bytes(|b| b[first..first + new_len].to_vec());
     let bytes = src.into_boxed_slice();
     let new_ab = ArrayBuffer::from_immutable_bytes(ctx, JSValue::UNDEFINED, bytes)?;
     Ok(JSValue::from(new_ab))
@@ -305,7 +311,12 @@ pub const js_array_buffer_proto_funcs: &[FieldDef] = &[
     FieldDef::FUNC("sliceToImmutable", 2, js_array_buffer_slice_to_immutable, 0),
     FieldDef::FUNC("transfer", 0, js_array_buffer_transfer, 0),
     FieldDef::FUNC("transferToFixedLength", 0, js_array_buffer_transfer, 1),
-    FieldDef::FUNC("transferToImmutable", 0, js_array_buffer_transfer_to_immutable, 0),
+    FieldDef::FUNC(
+        "transferToImmutable",
+        0,
+        js_array_buffer_transfer_to_immutable,
+        0,
+    ),
     FieldDef::FUNC(
         "resize",
         1,

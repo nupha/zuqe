@@ -77,7 +77,7 @@ impl<'a, 'b> DeserializeCtx<'a, 'b> {
 
                 debug_assert_eq!(
                     atom.str(self.ctx.rt()).as_ref(),
-                    sref.content().encode_utf8(false).as_ref(),
+                    sref.encode_utf8(false).as_ref(),
                 );
                 self.atom_table.push(atom);
                 Ok(atom)

@@ -34,18 +34,18 @@ fn val_to_string(ctx: &mut ScopedContext, v: JSValue) -> String {
         return b.to_string();
     }
     if let Some(s) = v.as_string(false) {
-        return s.content().encode_utf8(false).to_string();
+        return s.encode_utf8(false).to_string();
     }
     if let Some(sym) = v.as_symbol(false) {
-        return if sym.content().is_ident() {
+        return if sym.is_ident() {
             "Symbol()".to_string()
         } else {
-            format!("Symbol({})", sym.content().encode_utf8(false))
+            format!("Symbol({})", sym.encode_utf8(false))
         };
     }
     // numbers / objects: fall back to JS string coercion
     v.to_string(ctx)
-        .map(|s| s.content().encode_utf8(false).to_string())
+        .map(|s| s.encode_utf8(false).to_string())
         .unwrap_or_else(|_| "<...>".to_string())
 }
 
@@ -348,10 +348,10 @@ fn get_attr_type(ctx: &mut ScopedContext, attrs: JSValue) -> Option<String> {
     if !attrs.is_object() {
         return None;
     }
-    attrs.get_property_str(ctx, "type").ok().and_then(|v| {
-        v.as_string(true)
-            .map(|s| s.content().encode_utf8(false).to_string())
-    })
+    attrs
+        .get_property_str(ctx, "type")
+        .ok()
+        .and_then(|v| v.as_string(true).map(|s| s.encode_utf8(false).to_string()))
 }
 
 /// Escape a string for use as a JS string literal (double-quoted).
@@ -524,7 +524,7 @@ async fn run_test_script<'c>(
                 .result()
                 .to_string(&mut ctx.root_scope())
                 .map_or(String::from("<can't get error message>"), |s| {
-                    s.content().encode_utf8(false).to_string()
+                    s.encode_utf8(false).to_string()
                 }),
             traceback: None,
         });
@@ -545,7 +545,7 @@ async fn run_test_script<'c>(
                 .result()
                 .to_string(&mut ctx.root_scope())
                 .map_or(String::from("<can't get error message>"), |s| {
-                    s.content().encode_utf8(false).to_string()
+                    s.encode_utf8(false).to_string()
                 }),
             traceback: None,
         });

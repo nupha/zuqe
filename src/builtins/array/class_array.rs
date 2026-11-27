@@ -779,7 +779,7 @@ pub(crate) fn js_array_join(ctx: &mut ScopedContext, cc: CallContext) -> JSResul
 
     if !to_locale_string && cc.length() > 0 && !cc.arg(0).is_undefined() {
         let sep = cc.arg(0).to_string(ctx)?;
-        c = if let Some(a) = sep.content().ascii()
+        c = if let Some(a) = sep.ascii()
             && a.len() == 1
         {
             a[0] as i32
@@ -796,7 +796,7 @@ pub(crate) fn js_array_join(ctx: &mut ScopedContext, cc: CallContext) -> JSResul
             if c >= 0 {
                 let _ = sbuf.push_u8(c as u8);
             } else {
-                let _ = sbuf.push_content(p.as_ref().unwrap().content());
+                let _ = sbuf.push_ref(p.as_ref().unwrap());
             }
         }
 
@@ -810,8 +810,7 @@ pub(crate) fn js_array_join(ctx: &mut ScopedContext, cc: CallContext) -> JSResul
             } else {
                 el.to_string(ctx)?
             };
-            sbuf.push_content(ss.content())
-                .map_err(|_| ctx.throw_out_of_memory())?
+            sbuf.push_ref(&ss).map_err(|_| ctx.throw_out_of_memory())?
         }
     }
 

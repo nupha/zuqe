@@ -34,7 +34,7 @@ fn js_emitter_on(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let this = cc.this();
     let emitter = get_emitter(ctx, &this)?;
     let event_name = cc.arg(0).to_string(ctx)?;
-    let name_str = event_name.content().encode_utf8(false).to_string();
+    let name_str = event_name.encode_utf8(false).to_string();
 
     let mut listeners = emitter.listeners.borrow_mut();
     if let Some(entry) = listeners.iter_mut().find(|(n, _)| n == &name_str) {
@@ -50,7 +50,7 @@ fn js_emitter_emit(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let this = cc.this();
     let emitter = get_emitter(ctx, &this)?;
     let event_name = cc.arg(0).to_string(ctx)?;
-    let name_str = event_name.content().encode_utf8(false).to_string();
+    let name_str = event_name.encode_utf8(false).to_string();
 
     let count = emitter
         .listeners

@@ -96,7 +96,7 @@ impl ObjectImpl {
         if self.has_shape_property(a) {
             Err(ctx.throw_type_error(&format!(
                 "private class field '{}' already exists",
-                s.content().encode_utf8(false)
+                s.encode_utf8(false)
             )))
         } else {
             self.add_own_property(ctx, a, JS_PROP_C_W_E, JSProperty::Normal(val))

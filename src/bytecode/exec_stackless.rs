@@ -4512,7 +4512,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            v.as_string(false).unwrap().content().encode_utf8(false),
+            v.as_string(false).unwrap().encode_utf8(false),
             "kept",
             "the value the thin callee handed back did not survive"
         );
@@ -4543,7 +4543,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            v.as_string(false).unwrap().content().encode_utf8(false),
+            v.as_string(false).unwrap().encode_utf8(false),
             "kept",
             "the thrown value did not reach the handler"
         );

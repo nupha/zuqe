@@ -346,7 +346,7 @@ pub(crate) fn write_func_name(out: &mut String, func_obj: Object) -> bool {
         if let JSProperty::Normal(v) = func_obj.prop_slot(idx)
             && let Some(s) = v.as_string(true)
         {
-            let name = s.content().encode_utf8(false);
+            let name = s.encode_utf8(false);
             if name.is_empty() {
                 return false;
             }
@@ -448,12 +448,12 @@ impl BytecodeFunction {
                 if i != 0 {
                     buf.push(b',');
                 }
-                buf.extend_from_slice(a.to_string(ctx)?.content().encode_utf8(false).as_bytes());
+                buf.extend_from_slice(a.to_string(ctx)?.encode_utf8(false).as_bytes());
             }
             buf.extend_from_slice(b"\n) {\n");
 
             // function body
-            buf.extend_from_slice(body.to_string(ctx)?.content().encode_utf8(false).as_bytes());
+            buf.extend_from_slice(body.to_string(ctx)?.encode_utf8(false).as_bytes());
         } else {
             // no arguments
             buf.extend_from_slice(b") {\n");

@@ -592,14 +592,14 @@ impl JSValue {
                 (crate::JSValueTag::BigInt, crate::JSValueTag::String) => {
                     let b = unsafe { op1.as_bigint_unchecked() };
                     let s = unsafe { op2.as_string_unchecked() };
-                    let text = s.content().encode_utf8(false);
+                    let text = s.encode_utf8(false);
                     return Ok(crate::bigint::string_to_bigint(ctx, &text).map(|n| b.cmp(&n)));
                 }
                 #[cfg(feature = "big_int")]
                 (crate::JSValueTag::String, crate::JSValueTag::BigInt) => {
                     let s = unsafe { op1.as_string_unchecked() };
                     let b = unsafe { op2.as_bigint_unchecked() };
-                    let text = s.content().encode_utf8(false);
+                    let text = s.encode_utf8(false);
                     return Ok(crate::bigint::string_to_bigint(ctx, &text).map(|n| n.cmp(&b)));
                 }
 
@@ -859,7 +859,11 @@ impl JSValue {
                     // compare atom descriptor content
                     let s1 = v1.as_symbol(true).unwrap();
                     let s2 = v2.as_symbol(true).unwrap();
-                    return Ok(s1.content().partial_cmp(s2.content()).unwrap());
+                    return Ok(s1
+                        .as_flat_unchecked()
+                        .content()
+                        .partial_cmp(s2.as_flat_unchecked().content())
+                        .unwrap());
                 }
 
                 (crate::JSValueTag::Float64, crate::JSValueTag::Float64) => unsafe {
@@ -979,7 +983,7 @@ impl JSValue {
                 (crate::JSValueTag::BigInt, crate::JSValueTag::String) => unsafe {
                     let b = v1.as_bigint_unchecked();
                     let s = v2.as_string_unchecked();
-                    let text = s.content().encode_utf8(false);
+                    let text = s.encode_utf8(false);
                     return Ok(crate::bigint::string_to_bigint(ctx, &text)
                         .map(|n| b.cmp(&n))
                         .unwrap_or_else(|| {
@@ -992,7 +996,7 @@ impl JSValue {
                 (crate::JSValueTag::String, crate::JSValueTag::BigInt) => unsafe {
                     let s = v1.as_string_unchecked();
                     let b = v2.as_bigint_unchecked();
-                    let text = s.content().encode_utf8(false);
+                    let text = s.encode_utf8(false);
                     return Ok(crate::bigint::string_to_bigint(ctx, &text)
                         .map(|n| n.cmp(&b))
                         .unwrap_or_else(|| {
@@ -1217,7 +1221,7 @@ fn string_to_bigint_opt(
     ctx: &mut ScopedContext,
     s: &crate::string::StringRef,
 ) -> Option<BigIntRef> {
-    let text = s.content().encode_utf8(false);
+    let text = s.encode_utf8(false);
     crate::bigint::string_to_bigint_decimal(ctx, &text)
 }
 

@@ -29,7 +29,7 @@ mod parse;
 #[cfg(feature = "persistent")]
 pub mod persistent;
 mod runtime;
-mod string;
+pub mod string;
 mod utils;
 mod value;
 mod vm_stack;
@@ -59,6 +59,16 @@ pub use {
 
 /// The L2b static GC field audit (see `src/gc/audit.rs`).
 pub use gc::audit as gc_audit;
+
+/// Native string handles and streaming views.
+///
+/// A [`StringRef`] may be flat or a rope. Read it with the `iter_*` views or a
+/// rope-aware reader; contiguous access is `StringRef::as_flat()` (checked) or
+/// `StringRef::flatten(ctx)` first. See `skills/references/strings.md`.
+pub use string::{
+    CharCode, FlattenChars, FlattenSlices, FlattenUnits, StringBuf, StringCharIter, StringData,
+    StringImpl, StringRef, StringSlice, WindowChars,
+};
 
 #[cfg(feature = "jit")]
 pub use jit::{Jit, JitConfig, JitConfigBuilder, JitError, JitMetrics, JitTierPolicy};

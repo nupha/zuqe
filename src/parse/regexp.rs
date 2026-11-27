@@ -117,8 +117,8 @@ impl<'s> JSParseState<'s> {
         // pre compile regexpdata
         let regexp = RegExpData::create(
             self.ctx(),
-            pattern.content().clone(),
-            flags.content().clone(),
+            pattern.as_flat_unchecked().content().clone(),
+            flags.as_flat_unchecked().content().clone(),
         )?;
         self.ctx().rt_ptr().regexp_precompiled.push(regexp);
         let id = self.ctx().rt_ptr().regexp_precompiled.len() - 1;

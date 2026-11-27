@@ -79,7 +79,7 @@ fn get_option_str(
         );
     }
     let s = val.to_string(ctx)?;
-    Ok(s.content().encode_utf8(false).into_owned())
+    Ok(s.encode_utf8(false).into_owned())
 }
 
 /// Get a bool option.
@@ -512,7 +512,7 @@ fn create_uint8_array(ctx: &mut ScopedContext, ctor: JSValue, len: usize) -> Res
 
 /// Get bytes from a StringRef as a Vec<u8>.
 fn string_ref_bytes(s: crate::string::StringRef) -> Vec<u8> {
-    s.content().encode_utf8_bytes(true).into_owned()
+    s.encode_utf8_bytes(true).into_owned()
 }
 
 // ===========================================================================

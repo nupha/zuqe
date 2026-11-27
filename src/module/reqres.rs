@@ -271,14 +271,14 @@ fn attrs_are_same(ctx: &mut ScopedContext, a: JSValue, b: JSValue) -> bool {
 
     // Both are non-undefined objects: compare `type` property values.
     // Silently treat get/parse failures as a mismatch (conservative).
-    let type_a: Option<String> = a.get_property_str(ctx, "type").ok().and_then(|v| {
-        v.as_string(true)
-            .map(|s| s.content().encode_utf8(false).to_string())
-    });
-    let type_b: Option<String> = b.get_property_str(ctx, "type").ok().and_then(|v| {
-        v.as_string(true)
-            .map(|s| s.content().encode_utf8(false).to_string())
-    });
+    let type_a: Option<String> = a
+        .get_property_str(ctx, "type")
+        .ok()
+        .and_then(|v| v.as_string(true).map(|s| s.encode_utf8(false).to_string()));
+    let type_b: Option<String> = b
+        .get_property_str(ctx, "type")
+        .ok()
+        .and_then(|v| v.as_string(true).map(|s| s.encode_utf8(false).to_string()));
     type_a == type_b
 }
 

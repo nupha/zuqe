@@ -10,9 +10,16 @@ mod sbuf;
 mod string;
 mod sub;
 
-pub use {data::*, iter::*, rope::RopeImpl, sbuf::*, string::*};
+pub use {
+    data::*,
+    flatten::{FlattenChars, FlattenSlices, FlattenUnits, StringSlice, WindowChars},
+    iter::*,
+    rope::RopeImpl,
+    sbuf::*,
+    string::*,
+};
 
-pub(crate) use chars::*;
+pub use chars::*;
 
 /// escape quotes and back-slashes in str
 pub(super) fn escape_str(s: &str) -> std::borrow::Cow<'_, str> {

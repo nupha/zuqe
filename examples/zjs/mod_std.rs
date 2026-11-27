@@ -16,11 +16,7 @@ use crate::{
 fn js_std_open(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let filename = cc.arg(0).to_string(ctx)?;
     let mode = if cc.length() > 1 {
-        cc.arg(1)
-            .to_string(ctx)?
-            .content()
-            .encode_utf8(false)
-            .to_string()
+        cc.arg(1).to_string(ctx)?.encode_utf8(false).to_string()
     } else {
         "r".to_string()
     };
@@ -57,7 +53,7 @@ fn js_std_open(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let mut err_obj = cc.arg(2);
     let mut errno = 0;
 
-    let fh = match opts.open(filename.content().encode_utf8(false).as_ref()) {
+    let fh = match opts.open(filename.encode_utf8(false).as_ref()) {
         Ok(fh) => Some(fh),
         Err(e) => {
             println!("[ERR] {e}");
@@ -120,7 +116,7 @@ fn js_evalScript(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
 
     let ret = ctx.with_new_scope(|cx| {
         cx.eval(
-            str.content().encode_utf8_bytes(true).as_ref(),
+            str.encode_utf8_bytes(true).as_ref(),
             &EvalName::Name("<evalScript>".into()),
             EvalType::Global,
             flags,

@@ -930,7 +930,7 @@ mod serde_json_support {
         /// structures and never fails.
         pub fn to_serde_json_primitive(&self, ctx: &mut ScopedContext) -> serde_json::Value {
             if let Some(s) = self.as_string(true) {
-                serde_json::Value::String(s.content().encode_utf8(false).to_string())
+                serde_json::Value::String(s.encode_utf8(false).to_string())
             } else if let Some(n) = self.to_number(ctx).ok() {
                 match n {
                     IntOrFloat::Int64(i) => serde_json::Value::from(i),
@@ -1003,7 +1003,7 @@ mod serde_json_support {
                 }
                 JSValueTag::String => {
                     let t = unsafe { val.as_string_unchecked() };
-                    let s = t.content().encode_utf8(false).into_owned();
+                    let s = t.encode_utf8(false).into_owned();
                     Ok(serde_json::Value::String(s))
                 }
                 JSValueTag::Object => {
@@ -1023,7 +1023,7 @@ mod serde_json_support {
             match obj.class_id() {
                 JS_CLASS_STRING => {
                     if let Some(s) = obj.payload_string() {
-                        let rust_str = s.content().encode_utf8(false).into_owned();
+                        let rust_str = s.encode_utf8(false).into_owned();
                         return Ok(serde_json::Value::String(rust_str));
                     }
                 }
@@ -1089,7 +1089,7 @@ mod serde_json_support {
                         && let Some(k) = key.as_string(false)
                     {
                         let json_val = Self::jsvalue_to_serde_json(ctx, &val, stack)?;
-                        map.insert(k.content().encode_utf8(false).into_owned(), json_val);
+                        map.insert(k.encode_utf8(false).into_owned(), json_val);
                     }
                 }
                 serde_json::Value::Object(map)

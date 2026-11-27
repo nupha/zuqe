@@ -320,7 +320,7 @@ fn canonicalize_unicode_extensions(loc: &mut Locale) {
 /// Convert a JS string value to an owned UTF-8 `String`.
 pub(crate) fn to_utf8_string(ctx: &mut ScopedContext, v: JSValue) -> Result<String, i32> {
     let s = v.to_string(ctx)?;
-    Ok(s.content().encode_utf8(false).into_owned())
+    Ok(s.encode_utf8(false).into_owned())
 }
 
 /// Every ECMA-402 constructor: TypeError when called without `new`.

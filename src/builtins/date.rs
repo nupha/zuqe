@@ -897,8 +897,7 @@ pub fn js_date_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResult
             } else {
                 let v = cc.arg(0).to_primitive(ctx, HINT_NONE)?;
                 if let Some(s) = v.as_string(true) {
-                    Datetime::parse(&s.content().encode_utf8_bytes(false))
-                        .unwrap_or(Datetime::INVALID)
+                    Datetime::parse(&s.encode_utf8_bytes(false)).unwrap_or(Datetime::INVALID)
                 } else {
                     v.to_number(ctx)?.to_f64().into()
                 }
@@ -1213,7 +1212,7 @@ fn js_Date_now(_: &mut ScopedContext, _: CallContext) -> JSResult {
 
 fn js_Date_parse(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let s = cc.arg(0).to_string(ctx)?;
-    let tm = Datetime::parse(&s.content().encode_utf8_bytes(false)).unwrap_or(Datetime::INVALID);
+    let tm = Datetime::parse(&s.encode_utf8_bytes(false)).unwrap_or(Datetime::INVALID);
     Ok(JSValue::from(tm))
 }
 

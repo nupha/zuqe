@@ -454,7 +454,6 @@ mod tests {
         let text = out
             .as_string(false)
             .expect("a string comes back")
-            .content()
             .encode_utf8(false)
             .to_string();
         assert_eq!(

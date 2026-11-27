@@ -30,14 +30,14 @@ fn dump_val(ctx: &mut ScopedContext, v: JSValue) -> String {
         return b.to_string();
     }
     if let Some(s) = v.as_string(false) {
-        return format!("\"{}\"", s.content().encode_utf8(true));
+        return format!("\"{}\"", s.encode_utf8(true));
     }
     if v.is_symbol() {
         if let Some(sym) = v.as_symbol(false) {
-            return if sym.content().is_ident() {
+            return if sym.is_ident() {
                 "Symbol()".to_string()
             } else {
-                format!("Symbol({})", sym.content().encode_utf8(false))
+                format!("Symbol({})", sym.encode_utf8(false))
             };
         }
     }
@@ -50,7 +50,7 @@ fn dump_val(ctx: &mut ScopedContext, v: JSValue) -> String {
         return "[object]".to_string();
     }
     v.to_string(ctx)
-        .map(|s| s.content().encode_utf8(false).to_string())
+        .map(|s| s.encode_utf8(false).to_string())
         .unwrap_or_else(|_| "<...>".to_string())
 }
 

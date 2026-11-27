@@ -33,7 +33,7 @@ fn val_to_string(_ctx: &mut ScopedContext, v: JSValue) -> String {
         return b.to_string();
     }
     if let Some(s) = v.as_string(false) {
-        return s.content().encode_utf8(false).to_string();
+        return s.encode_utf8(false).to_string();
     }
     if v.as_symbol(false).is_some() {
         return "Symbol(...)".to_string();

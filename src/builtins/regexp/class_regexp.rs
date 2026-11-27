@@ -54,7 +54,7 @@ pub fn js_regexp_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResu
             flags_str = if flags1.is_undefined() {
                 re.flags_str.clone()
             } else {
-                flags1.to_string(ctx).map(|s| s.content().clone())?
+                flags1.to_string(ctx).map(|s| s.flatten_data())?
             };
             None
         }
@@ -69,10 +69,10 @@ pub fn js_regexp_constructor(ctx: &mut ScopedContext, cc: CallContext) -> JSResu
         }
 
         if !pat_str.is_undefined() {
-            pattern = pat_str.to_string(ctx)?.content().clone();
+            pattern = pat_str.to_string(ctx)?.flatten_data();
         }
         if !flags1.is_undefined() {
-            flags_str = flags1.to_string(ctx)?.content().clone();
+            flags_str = flags1.to_string(ctx)?.flatten_data();
         }
 
         None
@@ -256,7 +256,7 @@ pub fn js_regexp_toString(ctx: &mut ScopedContext, cc: CallContext) -> JSResult 
             .get_property(ctx, Atom::CONST_source)
             .and_then(|v| v.to_string(ctx))?;
 
-        buf.push_content(pattern.content())
+        buf.push_ref(&pattern)
             .map_err(|_| ctx.throw_out_of_memory())?;
 
         buf.push_u8(b'/').map_err(|_| ctx.throw_out_of_memory())?;
@@ -266,7 +266,7 @@ pub fn js_regexp_toString(ctx: &mut ScopedContext, cc: CallContext) -> JSResult 
             .get_property(ctx, Atom::CONST_flags)
             .and_then(|v| v.to_string(ctx))?;
 
-        buf.push_content(flags.content())
+        buf.push_ref(&flags)
             .map_err(|_| ctx.throw_out_of_memory())?;
 
         ctx.create_string_with_buf(buf).map(JSValue::make_string)
@@ -294,18 +294,18 @@ fn js_regexp_compile(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         flags_str = if flags1.is_undefined() {
             re1.flags_str.clone()
         } else {
-            flags1.to_string(ctx)?.content().clone()
+            flags1.to_string(ctx)?.flatten_data()
         }
     } else {
         pattern = if pattern1.is_undefined() {
             StringData::Empty
         } else {
-            pattern1.to_string(ctx)?.content().clone()
+            pattern1.to_string(ctx)?.flatten_data()
         };
         flags_str = if flags1.is_undefined() {
             StringData::Empty
         } else {
-            flags1.to_string(ctx)?.content().clone()
+            flags1.to_string(ctx)?.flatten_data()
         };
     }
 
@@ -339,7 +339,7 @@ pub fn js_regexp_Symbol_match(ctx: &mut ScopedContext, cc: CallContext) -> JSRes
     let is_global = flags.index_of_char('g', 0).is_some();
     if is_global {
         let is_unicode = flags
-            .chars()
+            .iter_chars()
             .any(|(_, c)| matches!(c, CharCode::Char('u') | CharCode::Char('v')));
 
         this.set_property(ctx, Atom::CONST_lastIndex, JSValue::from(0))?;
@@ -396,7 +396,7 @@ pub fn js_regexp_Symbol_matchAll(ctx: &mut ScopedContext, cc: CallContext) -> JS
             str,
             flags.index_of_char('g', 0).is_some(),
             flags
-                .chars()
+                .iter_chars()
                 .any(|(_, c)| matches!(c, CharCode::Char('u') | CharCode::Char('v'))),
         ),
     ))
@@ -438,7 +438,7 @@ pub fn js_regexp_Symbol_replace(ctx: &mut ScopedContext, cc: CallContext) -> JSR
     let rep = cc.arg(1);
     let rep_is_func = rep.is_callable();
     let rep_str: Option<StringData> = if !rep_is_func {
-        Some(rep.to_string(ctx)?.content().clone())
+        Some(rep.to_string(ctx)?.flatten_data())
     } else {
         None
     };
@@ -450,7 +450,7 @@ pub fn js_regexp_Symbol_replace(ctx: &mut ScopedContext, cc: CallContext) -> JSR
     let is_unicode = if is_global {
         this_obj.set_property(ctx, Atom::CONST_lastIndex, JSValue::from(0))?;
         flags
-            .chars()
+            .iter_chars()
             .any(|(_, c)| matches!(c, CharCode::Char('u') | CharCode::Char('v')))
     } else {
         false
@@ -500,6 +500,7 @@ pub fn js_regexp_Symbol_replace(ctx: &mut ScopedContext, cc: CallContext) -> JSR
     ctx.gc_heap_mut()
         .protect_nodes_iter(scope_stack_id, matche_list.iter().map(|m| m.gc_node_ptr()));
 
+    let flat_str = str.flatten(ctx)?;
     let mut pos = 0;
 
     for mat in matche_list {
@@ -510,6 +511,7 @@ pub fn js_regexp_Symbol_replace(ctx: &mut ScopedContext, cc: CallContext) -> JSR
             .max(1) as usize;
 
         let matched = mat.get_property_u32(ctx, 0)?.to_string(ctx)?;
+        let flat_matched = matched.flatten(ctx)?;
 
         let captures = {
             let mut lst = Vec::<JSValue>::with_capacity(
@@ -552,15 +554,15 @@ pub fn js_regexp_Symbol_replace(ctx: &mut ScopedContext, cc: CallContext) -> JSR
             let mut ctx_p2 = ctx_p;
 
             let t = StringData::substitution_buf(
-                matched.content(),
-                str.content(),
+                flat_matched.as_flat_unchecked().content(),
+                flat_str.as_flat_unchecked().content(),
                 index,
                 rp,
                 |n| {
                     let v = captures.get(n).unwrap();
                     if !v.is_undefined() {
                         ctx_p.with_current_scope(|mut s| {
-                            Ok(Some(v.to_string(&mut s)?.content().clone()))
+                            Ok(Some(v.to_string(&mut s)?.flatten_data()))
                         })
                     } else {
                         Ok(None)
@@ -572,7 +574,7 @@ pub fn js_regexp_Symbol_replace(ctx: &mut ScopedContext, cc: CallContext) -> JSR
                     let val = named_dict.as_ref().unwrap().get_property_str(ctx, name)?;
                     if !val.is_undefined() {
                         ctx_p2.with_current_scope(|mut s| {
-                            Ok(Some(val.to_string(&mut s)?.content().clone()))
+                            Ok(Some(val.to_string(&mut s)?.flatten_data()))
                         })
                     } else {
                         Ok(None)
@@ -602,12 +604,11 @@ pub fn js_regexp_Symbol_replace(ctx: &mut ScopedContext, cc: CallContext) -> JSR
             }];
             js_function_apply(ctx, CallContext::new_simple(rep, &args))?
                 .to_string(ctx)?
-                .content()
-                .clone()
+                .flatten_data()
         };
 
         if pos <= index {
-            sbuf.push_content_range(str.content(), pos..index)
+            sbuf.push_content_range(flat_str.as_flat_unchecked().content(), pos..index)
                 .map_err(|_| ctx.throw_out_of_memory())?;
             sbuf.push_content(&repl)
                 .map_err(|_| ctx.throw_out_of_memory())?;
@@ -617,8 +618,8 @@ pub fn js_regexp_Symbol_replace(ctx: &mut ScopedContext, cc: CallContext) -> JSR
     }
 
     // concat remaining part of `str`
-    if pos < str.content().len() {
-        sbuf.push_content_range(str.content(), pos..str.content().len())
+    if pos < str.len() {
+        sbuf.push_content_range(flat_str.as_flat_unchecked().content(), pos..str.len())
             .map_err(|_| ctx.throw_out_of_memory())?;
     }
 
@@ -717,10 +718,7 @@ pub fn js_regexp_Symbol_split(ctx: &mut ScopedContext, cc: CallContext) -> JSRes
             }
             if next_index == split_start {
                 // empty: advance index
-                last_index = str
-                    .content()
-                    .index_of_next(last_index, flag_unicode)
-                    .unwrap_or(len);
+                last_index = str.index_of_next(last_index, flag_unicode).unwrap_or(len);
             } else {
                 let sub = str.sub_string(ctx, split_start..last_index)?;
                 arr.define_property_value_u32(
@@ -750,10 +748,7 @@ pub fn js_regexp_Symbol_split(ctx: &mut ScopedContext, cc: CallContext) -> JSRes
             }
         } else {
             // no match: advance index
-            last_index = str
-                .content()
-                .index_of_next(last_index, flag_unicode)
-                .unwrap_or(len);
+            last_index = str.index_of_next(last_index, flag_unicode).unwrap_or(len);
         }
     }
 
@@ -882,7 +877,7 @@ pub fn js_regexp_escape(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         StringBuf::with_capacity(s.len(), s.is_wide()).map_err(|_| ctx.throw_out_of_memory())?;
 
     let mut first = true;
-    for (_, c) in s.content().chars() {
+    for (_, c) in s.iter_chars() {
         let cp = c.to_u32();
         let is_initial = first;
         first = false;
@@ -982,6 +977,7 @@ fn regexp_exec_default(
     // `re` would be a dangling reference (use-after-free -> SIGSEGV).
     let mut from = get_last_index(ctx, this)? as usize;
 
+    let flat_str = str.flatten(ctx)?;
     let re: &RegExpData = class_regexp_payload(&this, ctx)?;
     let re_flags = re.flags();
 
@@ -989,7 +985,7 @@ fn regexp_exec_default(
         from = 0;
     }
 
-    if let Some(cap_list) = re.capture(str.content(), from) {
+    if let Some(cap_list) = re.capture(flat_str.as_flat_unchecked().content(), from) {
         let (arr, last_index) =
             make_regexp_capture_array(ctx, str, &cap_list, re_flags.has_indices())?;
 
@@ -998,7 +994,7 @@ fn regexp_exec_default(
         }
         Ok(Some(arr))
     } else {
-        if from >= str.content().len() || re_flags.has_sticky() || re_flags.has_global() {
+        if from >= str.len() || re_flags.has_sticky() || re_flags.has_global() {
             this.set_property(ctx, Atom::CONST_lastIndex, JSValue::from(0))?;
         }
         Ok(None)

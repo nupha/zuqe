@@ -64,6 +64,12 @@ impl CharCode {
         }
     }
 
+    /// Number of UTF-16 code units this decoded code point occupies.
+    #[inline]
+    pub(crate) const fn unit_len(self) -> usize {
+        if self.to_u32() > 0xFFFF { 2 } else { 1 }
+    }
+
     /// if is broken code, returns None. otherwise returns the unichar
     pub const fn char(&self) -> Option<char> {
         if let Self::Char(c) = self {
