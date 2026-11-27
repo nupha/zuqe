@@ -58,6 +58,17 @@ pub(crate) const ROPE_MAX_DEPTH: u8 = 60;
 /// O(n² / `ROPE_CONSOLIDATE_LEAVES`), which is negligible for practical sizes.
 pub(crate) const ROPE_CONSOLIDATE_LEAVES: u32 = 512;
 
+// Debug-only count of rope→flat materialisations done by
+// `StringRef::content`. The streaming read path must never bump this; tests use
+// it to prove that.
+//
+// Thread-local (not a process-wide atomic): a runtime is thread-confined, and
+// tests otherwise observe each other's materialisations.
+#[cfg(debug_assertions)]
+thread_local! {
+    pub(crate) static ROPE_MATERIALIZE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The rope tree node. Lives as its own GC object (`RopeImpl`), on a par with
 /// `StringImpl`. Its `left`/`right` children reuse `StringRef`, which can in
 /// turn be flat or another rope.
@@ -250,7 +261,7 @@ impl RopeIter {
 /// any temporary `StringRef` value. Needed by `string_ref_cmp`/`string_ref_get`
 /// where leaves are owned temporaries.
 #[inline(always)]
-fn flat_content_ref<'a>(l: &StringRef) -> &'a StringData {
+pub(super) fn flat_content_ref<'a>(l: &StringRef) -> &'a StringData {
     debug_assert!(l.is_flat());
     let head = l.gc_node_ptr();
     unsafe {

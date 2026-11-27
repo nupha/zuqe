@@ -486,9 +486,7 @@ fn js_string_pad(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     }
 
     let mut sbuf = if is_pad_end {
-        str.content()
-            .to_buf()
-            .map_err(|_| ctx.throw_out_of_memory())?
+        str.to_buf().map_err(|_| ctx.throw_out_of_memory())?
     } else {
         StringBuf::Empty
     };
@@ -594,23 +592,23 @@ fn js_string_includes(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     } else {
         match cc.magic() {
             MAGIC_INCLUDES => Ok(p
-                .content()
-                .index_of(pat.content(), pos)
+                .index_of_str(&pat, pos)
                 .map_or(JSValue::from(false), |_| JSValue::from(true))),
 
             m @ (MAGIC_STARTS_WITH | MAGIC_ENDS_WITH) => {
-                let mut it1 = p.content().chars_range(if m == MAGIC_ENDS_WITH {
+                let range = if m == MAGIC_ENDS_WITH {
                     (str_len - pat_len)..str_len
                 } else if pos > 0 {
                     pos..str_len
                 } else {
                     0..str_len
-                });
-                let mut it2 = pat.content().chars();
+                };
+                let mut it1 = p.iter_chars_range(range);
+                let mut it2 = pat.iter_chars().map(|(_, c)| c);
 
                 let b = loop {
                     match (it1.next(), it2.next()) {
-                        (Some((_, c1)), Some((_, c2))) => {
+                        (Some(c1), Some(c2)) => {
                             if c1 != c2 {
                                 break false;
                             }
@@ -735,21 +733,21 @@ fn js_string_match(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
 fn js_string_trim(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let this = cc.this();
     let str = this.to_string_non_undefined_or_null(ctx)?;
-    let mut s = str
-        .content()
-        .to_buf()
-        .map_err(|_| ctx.throw_out_of_memory())?;
+    let mut s = str.to_buf().map_err(|_| ctx.throw_out_of_memory())?;
     s.trim(cc.magic() & 1 != 0, cc.magic() & 2 != 0);
     ctx.create_string_with_buf(s).map(JSValue::make_string)
 }
 
 pub fn string_cmp(p1: &StringRef, p2: &StringRef, x1: usize, x2: usize, len: usize) -> i32 {
-    let mut it1 = p1.content().chars_since(x1);
-    let mut it2 = p2.content().chars_since(x2);
+    // Random access by code unit avoids materialising either rope and does not
+    // re-scan from the beginning for every successive `indexOf`/`lastIndexOf`
+    // candidate.
+    let mut a = x1;
+    let mut b = x2;
 
     for _ in 0..len {
-        match (it1.next(), it2.next()) {
-            (Some((_, c1)), Some((_, c2))) => {
+        match (p1.char_at_unit(a), p2.char_at_unit(b)) {
+            (Some((c1, n1)), Some((c2, n2))) => {
                 let c1 = c1.to_u32();
                 let c2 = c2.to_u32();
                 if c1 > c2 {
@@ -757,6 +755,8 @@ pub fn string_cmp(p1: &StringRef, p2: &StringRef, x1: usize, x2: usize, len: usi
                 } else if c1 < c2 {
                     return -1;
                 }
+                a += n1;
+                b += n2;
             }
             (None, None) => {
                 break;
@@ -878,6 +878,14 @@ fn js_string_toLocaleCase(ctx: &mut ScopedContext, cc: CallContext) -> JSResult 
 }
 
 #[cfg(feature = "all_unicode")]
+const fn lossy_char(c: CharCode) -> char {
+    match c {
+        CharCode::Char(c) => c,
+        CharCode::Code(_) => '\u{FFFD}',
+    }
+}
+
+#[cfg(feature = "all_unicode")]
 fn js_string_localeCompare(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     let a = cc.this().to_string_non_undefined_or_null(ctx)?;
     let b = cc.arg(0).to_string(ctx)?;
@@ -899,8 +907,8 @@ fn js_string_localeCompare(ctx: &mut ScopedContext, cc: CallContext) -> JSResult
     }
 
     // locale normalize
-    let mut u1 = a.content().chars_lossy().nfc();
-    let mut u2 = b.content().chars_lossy().nfc();
+    let mut u1 = a.iter_chars().map(|(_, c)| c).map(lossy_char).nfc();
+    let mut u2 = b.iter_chars().map(|(_, c)| c).map(lossy_char).nfc();
 
     let cmp = loop {
         match (u1.next(), u2.next()) {

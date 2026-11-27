@@ -3,6 +3,7 @@
 
 mod chars;
 mod data;
+mod flatten;
 mod iter;
 mod rope;
 mod sbuf;

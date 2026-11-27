@@ -190,7 +190,6 @@ fn js_json_to_str(
                 JS_CLASS_STRING => {
                     return val
                         .to_string(ctx)?
-                        .content()
                         .quote_into(&mut jsc.buf)
                         .map_err(|_| ctx.throw_out_of_memory());
                 }
@@ -337,8 +336,7 @@ fn js_json_to_str(
                             .try_reserve(sep.len() + key.len() + sep1.len() + 3)
                             .map_err(|_| ctx.throw_out_of_memory())?;
                         jsc.buf.push(&sep).unwrap();
-                        key.content()
-                            .quote_into(&mut jsc.buf)
+                        key.quote_into(&mut jsc.buf)
                             .map_err(|_| ctx.throw_out_of_memory())?;
                         jsc.buf.push_u8(b':').unwrap();
                         jsc.buf.push(&sep1).unwrap();
@@ -367,8 +365,7 @@ fn js_json_to_str(
 
         crate::JSValueTag::String => {
             let s = unsafe { val.as_string_unchecked() };
-            s.content()
-                .quote_into(&mut jsc.buf)
+            s.quote_into(&mut jsc.buf)
                 .map_err(|_| ctx.throw_out_of_memory())
         }
 

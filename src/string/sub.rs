@@ -246,25 +246,30 @@ fn quote_stream_into<S: CharCodeDecoder>(
     dst: &mut StringBuf,
 ) -> Result<(), TryReserveError> {
     for (_, ch) in src {
-        if dst.capacity() - dst.len() < 6 {
-            dst.try_reserve(64)?;
-        }
-
-        match ch {
-            CharCode::Char('\t') => dst.push_u8_slice(b"\\t")?,
-            CharCode::Char('\r') => dst.push_u8_slice(b"\\r")?,
-            CharCode::Char('\n') => dst.push_u8_slice(b"\\n")?,
-            CharCode::Char('\u{0008}') => dst.push_u8_slice(b"\\b")?,
-            CharCode::Char('\u{000C}') => dst.push_u8_slice(b"\\f")?,
-            CharCode::Char('"') => dst.push_u8_slice(b"\\\"")?,
-            CharCode::Char('\\') => dst.push_u8_slice(b"\\\\")?,
-            CharCode::Char(c) if (c as u32) < 32 => push_unicode_escape(dst, c as u32)?,
-            CharCode::Char(c) => dst.push_char(c)?,
-            CharCode::Code(c) => push_unicode_escape(dst, c as u32)?,
-        }
+        push_escaped_char(dst, ch)?;
     }
 
     Ok(())
+}
+
+/// Append one escaped character (without surrounding quotes) to `dst`.
+pub(crate) fn push_escaped_char(dst: &mut StringBuf, ch: CharCode) -> Result<(), TryReserveError> {
+    if dst.capacity() - dst.len() < 6 {
+        dst.try_reserve(64)?;
+    }
+
+    match ch {
+        CharCode::Char('\t') => dst.push_u8_slice(b"\\t"),
+        CharCode::Char('\r') => dst.push_u8_slice(b"\\r"),
+        CharCode::Char('\n') => dst.push_u8_slice(b"\\n"),
+        CharCode::Char('\u{0008}') => dst.push_u8_slice(b"\\b"),
+        CharCode::Char('\u{000C}') => dst.push_u8_slice(b"\\f"),
+        CharCode::Char('"') => dst.push_u8_slice(b"\\\""),
+        CharCode::Char('\\') => dst.push_u8_slice(b"\\\\"),
+        CharCode::Char(c) if (c as u32) < 32 => push_unicode_escape(dst, c as u32),
+        CharCode::Char(c) => dst.push_char(c),
+        CharCode::Code(c) => push_unicode_escape(dst, c),
+    }
 }
 
 /// Append `\uXXXX` (lowercase hex) for a 16-bit code.

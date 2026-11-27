@@ -4,7 +4,6 @@
 use std::{
     borrow::Cow,
     cmp::Ordering,
-    collections::TryReserveError,
     ffi::CStr,
     ops::{Deref, Range},
     ptr::NonNull,
@@ -533,6 +532,9 @@ impl StringRef {
             // the rope. The memoised node lives in the GC heap independently of
             // `self`, so the returned `&StringData` stays valid.
             if ri.flat.get().is_none() {
+                #[cfg(debug_assertions)]
+                super::rope::ROPE_MATERIALIZE_COUNT.with(|c| c.set(c.get() + 1));
+
                 let data = rope_flatten_data(self);
                 let node = StringImpl::new(data, None);
 
@@ -586,49 +588,12 @@ impl StringRef {
     pub fn encode_utf8_bytes(&self, allow_invalid: bool) -> Cow<'_, [u8]> {
         self.content().encode_utf8_bytes(allow_invalid)
     }
-    /// UTF-8 encoded byte length, computed without allocating.
-    pub fn utf8_len(&self) -> usize {
-        self.content().utf8_len()
-    }
     pub fn encode_utf8_range(&self, range: Range<usize>, escape: bool) -> Cow<'_, str> {
         self.content().encode_utf8_range(range, escape)
-    }
-    pub fn index_of_code(&self, code: u16, start: usize) -> Option<usize> {
-        self.content().index_of_code(code, start)
-    }
-    pub fn index_of(&self, needle: &StringData, start: usize) -> Option<usize> {
-        self.content().index_of(needle, start)
-    }
-    pub fn index_of_char<C: Into<CharCode>>(&self, ch: C, start: usize) -> Option<usize> {
-        self.content().index_of_char(ch, start)
-    }
-    pub fn index_of_next(&self, pos: usize, must_char: bool) -> Option<usize> {
-        self.content().index_of_next(pos, must_char)
-    }
-    pub fn index_of_next_i64(&self, pos: i64, must_char: bool) -> Option<i64> {
-        self.content().index_of_next_i64(pos, must_char)
-    }
-    pub fn eq_str(&self, other: &str) -> bool {
-        self.content().eq_str(other)
-    }
-    pub fn eq_buf(&self, other: &StringBuf) -> bool {
-        self.content().eq_buf(other)
     }
     /// If this string is exactly one ASCII code unit, return it (else `None`).
     pub fn ascii(&self) -> Option<&[u8]> {
         self.content().ascii()
-    }
-    pub fn to_buf(self) -> Result<StringBuf, TryReserveError> {
-        self.content().to_buf()
-    }
-    pub fn to_buf_range(self, range: Range<usize>) -> Result<StringBuf, TryReserveError> {
-        self.content().to_buf_range(range)
-    }
-    pub fn parse_u32(&self) -> Option<u32> {
-        self.content().parse_u32()
-    }
-    pub fn parse_i64(&self) -> Option<i64> {
-        self.content().parse_i64()
     }
 
     pub fn to_number(self, ctx: &mut ScopedContext) -> IntOrFloat {
