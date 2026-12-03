@@ -90,10 +90,13 @@ impl Promise {
 }
 ```
 
-- `WakeSender<D>` and `WakeReceiver<D>` are public newtypes; the channel
-  types (`Sender`, `Receiver`, `TryRecvError`, `TrySendError`, `SendError`) are
-  re-exported from `zuqe` so downstream code never needs its own `crossbeam`
-  dependency. They all exist only with the `crossbeam_channel` feature.
+- `WakeSender<D>` and `WakeReceiver<D>` are zuqe's own types, at the crate root.
+  The raw channel items (`Sender`, `Receiver`, `TryRecvError`, `TrySendError`,
+  `SendError`, `bounded`, `unbounded`, `select!`) live under `zuqe::channel`,
+  which re-exports the whole `crossbeam_channel` crate — so downstream code
+  never needs its own `crossbeam` dependency, and there is no second spelling at
+  the root that could drift. Everything channel-related exists only with the
+  `crossbeam_channel` feature.
 - `WakeSender` wakes the parked event loop on a successful `send` or `try_send`,
   and on drop.
 - `convert` runs once on the JS thread. Its `JSResult` decides fulfill or

@@ -40,7 +40,7 @@ impl<'c> ScopedContext<'c> {
         &self,
         n: usize,
     ) -> (WakeSender<D>, crate::WakeReceiver<D>) {
-        let (tx, rx) = crate::channel::make_bounded_channel_raw(n);
+        let (tx, rx) = crate::channel::bounded(n);
         (
             WakeSender::from(tx, self.wake_handle()),
             WakeReceiver::from(rx),
@@ -58,7 +58,7 @@ impl<'c> ScopedContext<'c> {
     /// producers) does require `Send`.
     #[cfg(feature = "crossbeam_channel")]
     pub fn make_local_channel<D: 'static>(&self) -> (WakeSender<D>, crate::WakeReceiver<D>) {
-        let (tx, rx) = crate::channel::make_local_unbounded_channel_raw();
+        let (tx, rx) = crate::channel::unbounded();
         (
             WakeSender::from(tx, self.wake_handle()),
             WakeReceiver::from(rx),

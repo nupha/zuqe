@@ -97,28 +97,23 @@ pub use builtins::iterator::JSIteratorKindEnum;
 // there is deliberately no `std::sync::mpsc` fallback backend, so the channel
 // semantics never fork between builds.
 //
+// The whole `crossbeam_channel` crate is re-exported as `zuqe::channel`, so a
+// host can use every channel primitive — the `Sender`/`Receiver` types, their
+// error types, `bounded`/`unbounded`, `select!`, `never()`/`after()`, ... —
+// without taking its own `crossbeam` dependency and without risking a version
+// skew against the one the engine links.
+//
+// There is deliberately no second, crate-root spelling of these names: channel
+// items live under `zuqe::channel` only, so `zuqe::Sender` cannot drift from
+// `zuqe::channel::Sender`. `WakeSender`/`WakeReceiver` stay at the root because
+// they are zuqe's own types, not re-exports.
 #[cfg(feature = "crossbeam_channel")]
-mod channel {
-    pub type Sender<D> = crossbeam_channel::Sender<D>;
-    pub type Receiver<D> = crossbeam_channel::Receiver<D>;
-    pub type TryRecvError = crossbeam_channel::TryRecvError;
-    pub type TrySendError<T> = crossbeam_channel::TrySendError<T>;
-    pub type SendError<T> = crossbeam_channel::SendError<T>;
+pub use crossbeam_channel as channel;
 
-    #[inline(always)]
-    pub(crate) fn make_bounded_channel_raw<D: Send + 'static>(
-        n: usize,
-    ) -> (Sender<D>, Receiver<D>) {
-        crossbeam_channel::bounded(n)
-    }
-
-    #[inline(always)]
-    pub(crate) fn make_local_unbounded_channel_raw<D: 'static>() -> (Sender<D>, Receiver<D>) {
-        crossbeam_channel::unbounded()
-    }
-}
+// Internal shorthand for the raw channel items (not re-exported at the root:
+// `zuqe::channel::*` is the only public path).
 #[cfg(feature = "crossbeam_channel")]
-pub use channel::*;
+use channel::{Receiver, SendError, Sender, TryRecvError, TrySendError};
 
 /// The receiving half of a channel created via
 /// [`ScopedContext::make_channel`] or [`ScopedContext::make_local_channel`].
@@ -256,7 +251,7 @@ impl<D: Send + Unpin> std::future::Future for WakeSendFut<D> {
         match this.sender.try_send(value) {
             // try_send already woke the loop on success.
             Ok(()) => std::task::Poll::Ready(Ok(())),
-            Err(crate::TrySendError::Full(v)) => {
+            Err(channel::TrySendError::Full(v)) => {
                 this.value.replace(v);
                 // Capacity frees when the JS consumer receives — nudge the
                 // event loop, and re-poll this task right after.
@@ -264,7 +259,7 @@ impl<D: Send + Unpin> std::future::Future for WakeSendFut<D> {
                 cx.waker().wake_by_ref();
                 std::task::Poll::Pending
             }
-            Err(crate::TrySendError::Disconnected(v)) => std::task::Poll::Ready(Err(v)),
+            Err(channel::TrySendError::Disconnected(v)) => std::task::Poll::Ready(Err(v)),
         }
     }
 }
@@ -290,19 +285,19 @@ mod async_sender {
         }
     }
 
-    impl<D> From<crate::Sender<D>> for PollSender<D> {
-        fn from(sender: crate::Sender<D>) -> Self {
+    impl<D> From<channel::Sender<D>> for PollSender<D> {
+        fn from(sender: channel::Sender<D>) -> Self {
             Self(sender)
         }
     }
 
     pub struct SendAsyncFut<D> {
-        sender: crate::Sender<D>,
+        sender: channel::Sender<D>,
         value: Option<D>,
     }
 
     impl<D> SendAsyncFut<D> {
-        pub const fn new(sender: crate::Sender<D>, value: D) -> Self {
+        pub const fn new(sender: channel::Sender<D>, value: D) -> Self {
             Self {
                 sender,
                 value: Some(value),
@@ -319,11 +314,11 @@ mod async_sender {
 
             match this.sender.try_send(value) {
                 Ok(_) => Poll::Ready(Ok(())),
-                Err(crate::TrySendError::Full(v)) => {
+                Err(channel::TrySendError::Full(v)) => {
                     this.value = Some(v);
                     Poll::Pending
                 }
-                Err(crate::TrySendError::Disconnected(v)) => Poll::Ready(Err(v)),
+                Err(channel::TrySendError::Disconnected(v)) => Poll::Ready(Err(v)),
             }
         }
     }
