@@ -69,6 +69,12 @@ The job runs in the JS thread microtask loop:
 
 ### 3.2 Channels: `create_with_channel` and `create_with_receiver`
 
+> Requires the `crossbeam_channel` feature. It is the only channel backend;
+> without it these constructors and the `WakeSender`/`WakeReceiver` types are
+> not compiled at all (the minimal engine). There is no `std::sync::mpsc`
+> fallback with different semantics. For code that must build in both modes,
+> use [`create_with_result_slot`](#33-create_with_result_slot-a-single-write-slot).
+
 ```rust
 impl Promise {
     pub fn create_with_channel<D: Send + 'static>(
@@ -84,8 +90,10 @@ impl Promise {
 }
 ```
 
-- `WakeSender<D>` and `WakeReceiver<D>` are public newtypes. The raw
-  `Sender`/`Receiver` aliases are not public API.
+- `WakeSender<D>` and `WakeReceiver<D>` are public newtypes; the channel
+  types (`Sender`, `Receiver`, `TryRecvError`, `TrySendError`, `SendError`) are
+  re-exported from `zuqe` so downstream code never needs its own `crossbeam`
+  dependency. They all exist only with the `crossbeam_channel` feature.
 - `WakeSender` wakes the parked event loop on a successful `send` or `try_send`,
   and on drop.
 - `convert` runs once on the JS thread. Its `JSResult` decides fulfill or
@@ -142,7 +150,8 @@ impl Promise {
 `create_with_receiver_hold_when_awaited` and
 `create_with_channel_hold_when_awaited` keep the event loop alive only while
 the Promise is observed (`await` or `.then`). An unobserved fire-and-forget
-Promise does not block process exit.
+Promise does not block process exit. Both require the `crossbeam_channel`
+feature (see 3.2).
 
 ## 4. Promise and Future
 

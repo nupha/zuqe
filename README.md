@@ -107,7 +107,7 @@ Zuqe provides several Cargo features to customize the build:
 | `zapi`               | Load zapi `cdylib` extensions as ES modules                             |
 | `intl402`            | `Intl` support (ICU-backed)                                             |
 | `persistent`         | Bytecode persistence helpers                                            |
-| `crossbeam_channel`  | Use `crossbeam::channel` instead of `std::sync::mpsc`                   |
+| `crossbeam_channel`  | Enable the crossbeam channel API + wake senders (off = no channel API)  |
 | `serde_json_support` | Enable `JSValue` ↔ `serde_json::Value` conversion                       |
 | `builtin_*`          | Individual built-in feature gates (symbol, proxy, mapset, regexp, etc.) |
 | `import_meta_compat` | `import.meta.filename`/`.dirname`/`.resolve()` (Node/Bun compat, off by default) |

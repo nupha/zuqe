@@ -6,10 +6,13 @@ use std::time::Instant;
 use gc_lite::GcNode;
 
 use crate::{
-    Exception, WakeReceiver, WakeSender,
+    Exception,
     context::{ContextPtr, ScopedContext},
     microtask::JobState,
 };
+
+#[cfg(feature = "crossbeam_channel")]
+use crate::{WakeReceiver, WakeSender};
 
 use super::{RuntimeImpl, RuntimePtr};
 
@@ -32,6 +35,7 @@ impl<'c> ScopedContext<'c> {
     /// automatically on every send and on drop. The `n` parameter is the
     /// channel capacity. Pair it with a channel poller job so a `Parked`
     /// round is woken by the producer.
+    #[cfg(feature = "crossbeam_channel")]
     pub fn make_channel<D: Send + 'static>(
         &self,
         n: usize,
@@ -52,6 +56,7 @@ impl<'c> ScopedContext<'c> {
     /// `D` need not be `Send`: JS-thread-only channels (e.g. carrying
     /// `Object` handles) are supported; `send_async` (for cross-thread
     /// producers) does require `Send`.
+    #[cfg(feature = "crossbeam_channel")]
     pub fn make_local_channel<D: 'static>(&self) -> (WakeSender<D>, crate::WakeReceiver<D>) {
         let (tx, rx) = crate::channel::make_local_unbounded_channel_raw();
         (

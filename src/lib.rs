@@ -92,53 +92,40 @@ pub use builtins::iterator::JSIteratorKindEnum;
 //
 // channel helpers
 //
-#[cfg(not(feature = "crossbeam_channel"))]
+// The `crossbeam_channel` feature is the single channel implementation. With it
+// off, the engine is built without any channel API at all (minimal engine);
+// there is deliberately no `std::sync::mpsc` fallback backend, so the channel
+// semantics never fork between builds.
+//
+#[cfg(feature = "crossbeam_channel")]
 mod channel {
-    pub type Sender<D> = std::sync::mpsc::SyncSender<D>;
-    pub type Receiver<D> = std::sync::mpsc::Receiver<D>;
-    pub type TryRecvError = std::sync::mpsc::TryRecvError;
-    pub type TrySendError<T> = std::sync::mpsc::TrySendError<T>;
-    pub type SendError<T> = std::sync::mpsc::SendError<T>;
+    pub type Sender<D> = crossbeam_channel::Sender<D>;
+    pub type Receiver<D> = crossbeam_channel::Receiver<D>;
+    pub type TryRecvError = crossbeam_channel::TryRecvError;
+    pub type TrySendError<T> = crossbeam_channel::TrySendError<T>;
+    pub type SendError<T> = crossbeam_channel::SendError<T>;
 
     #[inline(always)]
     pub(crate) fn make_bounded_channel_raw<D: Send + 'static>(
         n: usize,
     ) -> (Sender<D>, Receiver<D>) {
-        std::sync::mpsc::sync_channel(n)
+        crossbeam_channel::bounded(n)
     }
 
     #[inline(always)]
     pub(crate) fn make_local_unbounded_channel_raw<D: 'static>() -> (Sender<D>, Receiver<D>) {
-        std::sync::mpsc::sync_channel(0)
+        crossbeam_channel::unbounded()
     }
 }
 #[cfg(feature = "crossbeam_channel")]
-mod channel {
-    pub type Sender<D> = crossbeam::channel::Sender<D>;
-    pub type Receiver<D> = crossbeam::channel::Receiver<D>;
-    pub type TryRecvError = crossbeam::channel::TryRecvError;
-    pub type TrySendError<T> = crossbeam::channel::TrySendError<T>;
-    pub type SendError<T> = crossbeam::channel::SendError<T>;
+pub use channel::*;
 
-    #[inline(always)]
-    pub(crate) fn make_bounded_channel_raw<D: Send + 'static>(
-        n: usize,
-    ) -> (Sender<D>, Receiver<D>) {
-        crossbeam::channel::bounded(n)
-    }
-
-    #[inline(always)]
-    pub(crate) fn make_local_unbounded_channel_raw<D: 'static>() -> (Sender<D>, Receiver<D>) {
-        crossbeam::channel::unbounded()
-    }
-}
-pub(crate) use channel::*;
-
-/// The receiving half of a channel created via [`ScopedContext::wake_channel`]
-/// or [`ScopedContext::make_channel`]. This is a newtype over [`Receiver<D>`]
-/// that serves as proof the corresponding sender is a [`WakeSender`] — APIs
-/// that need guaranteed wake semantics accept `WakeReceiver` instead of the
-/// raw `Receiver`.
+/// The receiving half of a channel created via
+/// [`ScopedContext::make_channel`] or [`ScopedContext::make_local_channel`].
+/// This is a newtype over [`Receiver<D>`] that serves as proof the
+/// corresponding sender is a [`WakeSender`] — APIs that need guaranteed wake
+/// semantics accept `WakeReceiver` instead of the raw `Receiver`.
+#[cfg(feature = "crossbeam_channel")]
 pub struct WakeReceiver<D>(Receiver<D>);
 
 #[cfg(feature = "crossbeam_channel")]
@@ -148,6 +135,7 @@ impl<D> Clone for WakeReceiver<D> {
     }
 }
 
+#[cfg(feature = "crossbeam_channel")]
 impl<D> WakeReceiver<D> {
     #[inline(always)]
     pub(crate) const fn from(rx: Receiver<D>) -> Self {
@@ -176,12 +164,15 @@ impl<D> WakeReceiver<D> {
 /// This is the infrastructure-level guarantee behind the "every `Again`
 /// waiting point must have a wake source" contract: producers cannot forget
 /// to wake, because the sender does it for them. Obtain one via
-/// [`crate::ScopedContext::wake_channel`]
+/// [`crate::ScopedContext::make_channel`] or
+/// [`crate::ScopedContext::make_local_channel`].
+#[cfg(feature = "crossbeam_channel")]
 pub struct WakeSender<D> {
     tx: Sender<D>,
     wake: WakeHandle,
 }
 
+#[cfg(feature = "crossbeam_channel")]
 impl<D> Clone for WakeSender<D> {
     fn clone(&self) -> Self {
         Self {
@@ -191,6 +182,7 @@ impl<D> Clone for WakeSender<D> {
     }
 }
 
+#[cfg(feature = "crossbeam_channel")]
 impl<D> WakeSender<D> {
     /// Attach a wake handle to an existing raw sender.
     pub(crate) const fn from(tx: Sender<D>, wake: WakeHandle) -> Self {
@@ -220,11 +212,11 @@ impl<D> WakeSender<D> {
     }
 }
 
+#[cfg(all(feature = "crossbeam_channel", feature = "async_support"))]
 impl<D: Send> WakeSender<D> {
     /// Async send for capacity-limited channels: retries the send from a
     /// task, waking the parked event loop both on success and when channel
     /// capacity frees (the consumer runs on the JS thread).
-    #[cfg(feature = "async_support")]
     pub fn send_async(&self, value: D) -> WakeSendFut<D> {
         WakeSendFut {
             sender: self.clone(),
@@ -233,6 +225,7 @@ impl<D: Send> WakeSender<D> {
     }
 }
 
+#[cfg(feature = "crossbeam_channel")]
 impl<D> Drop for WakeSender<D> {
     fn drop(&mut self) {
         // Sender gone: a `Disconnected` can only be discovered by the next
@@ -243,13 +236,13 @@ impl<D> Drop for WakeSender<D> {
 }
 
 /// Future returned by [`WakeSender::send_async`].
-#[cfg(feature = "async_support")]
+#[cfg(all(feature = "crossbeam_channel", feature = "async_support"))]
 pub struct WakeSendFut<D> {
     sender: WakeSender<D>,
     value: Option<D>,
 }
 
-#[cfg(feature = "async_support")]
+#[cfg(all(feature = "crossbeam_channel", feature = "async_support"))]
 impl<D: Send + Unpin> std::future::Future for WakeSendFut<D> {
     type Output = Result<(), D>;
 
@@ -276,7 +269,7 @@ impl<D: Send + Unpin> std::future::Future for WakeSendFut<D> {
     }
 }
 
-#[cfg(feature = "async_support")]
+#[cfg(all(feature = "crossbeam_channel", feature = "async_support"))]
 mod async_sender {
     use std::{
         pin::Pin,
@@ -335,7 +328,8 @@ mod async_sender {
         }
     }
 }
-#[cfg(feature = "async_support")]
+
+#[cfg(all(feature = "crossbeam_channel", feature = "async_support"))]
 pub use async_sender::*;
 
 pub use paste;

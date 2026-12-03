@@ -11,7 +11,7 @@ use std::{
 use gc_lite::{GcHead, GcRef, GcTrace};
 
 use crate::{
-    JS_CLASS_PROMISE, JobState, TryRecvError, WakeReceiver, WriteBarrier, WriteBarrierVec,
+    JS_CLASS_PROMISE, JobState, WriteBarrier, WriteBarrierVec,
     atom::Atom,
     builtins::error::js_aggregate_error_constructor,
     context::{ContextImpl, ScopedContext},
@@ -20,6 +20,9 @@ use crate::{
     object::{JS_PROP_C_W_E, Object, ObjectImpl, PayloadPtr, Promise},
     value::JSValue,
 };
+
+#[cfg(feature = "crossbeam_channel")]
+use crate::{TryRecvError, WakeReceiver};
 
 use super::{JobGcTrace2, PromiseReaction, PromiseResolvePayload};
 
@@ -464,6 +467,7 @@ impl Promise {
     /// outcome is used to resolve or reject the Promise. If the channel is
     /// disconnected before a value is received, the Promise is rejected
     /// with an internal error.
+    #[cfg(feature = "crossbeam_channel")]
     pub fn create_with_receiver<D: Send + 'static>(
         ctx: &mut ScopedContext,
         rx: WakeReceiver<D>,
@@ -492,7 +496,7 @@ impl Promise {
         Ok(promise)
     }
 
-    /// Create Promise driven by an internal `sync_channel`.
+    /// Create Promise driven by an internal bounded channel.
     ///
     /// Returns a pair of `(Promise, WakeSender<D>)`. The sender can be used,
     /// typically from another thread, to send a single value of type `D`;
@@ -502,6 +506,7 @@ impl Promise {
     /// to turn it into a `JSValue` and resolve the Promise. If the channel is
     /// disconnected before a value is sent, the Promise is rejected with an
     /// internal error.
+    #[cfg(feature = "crossbeam_channel")]
     pub fn create_with_channel<D: Send + 'static>(
         ctx: &mut ScopedContext,
         convert: impl FnOnce(&mut ScopedContext, D) -> JSResult + 'static,
@@ -516,6 +521,7 @@ impl Promise {
     /// An unobserved (fire-and-forget) promise must not block the process from
     /// exiting — used by `Aike.spawn` so an unawaited child does not keep aike
     /// alive, while an awaited child still does.
+    #[cfg(feature = "crossbeam_channel")]
     pub fn create_with_receiver_hold_when_awaited<D: Send + 'static>(
         ctx: &mut ScopedContext,
         rx: WakeReceiver<D>,
@@ -547,10 +553,11 @@ impl Promise {
         })
     }
 
-    /// Create Promise driven by an internal `sync_channel`, keeping the event
+    /// Create Promise driven by an internal bounded channel, keeping the event
     /// loop alive only while the Promise is observed. See
     /// [`Promise::create_with_receiver_hold_when_awaited`]. The returned
     /// [`crate::WakeSender`] wakes the parked loop on send and on drop.
+    #[cfg(feature = "crossbeam_channel")]
     pub fn create_with_channel_hold_when_awaited<D: Send + 'static>(
         ctx: &mut ScopedContext,
         convert: impl FnOnce(&mut ScopedContext, D) -> JSResult + 'static,

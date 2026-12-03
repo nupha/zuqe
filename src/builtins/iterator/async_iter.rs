@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 John Ray <996351336@qq.com>
 
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{rc::Rc, sync::Arc};
+
+#[cfg(feature = "crossbeam_channel")]
+use std::cell::RefCell;
 
 use gc_lite::{GcRef, GcTrace, GcTraceCtx};
 
 use crate::{
-    TryRecvError, WakeReceiver, WakeSender,
     builtins::promise::{Promise, PromiseResultSlot},
     class::ClassID,
     context::ScopedContext,
@@ -15,6 +17,9 @@ use crate::{
     object::{AsyncIterableIterator, JS_PROP_CONFIGURABLE, ObjectImpl, PayloadPtr},
     value::JSValue,
 };
+
+#[cfg(feature = "crossbeam_channel")]
+use crate::{TryRecvError, WakeReceiver, WakeSender};
 
 use super::make_iterator_next_result;
 
@@ -102,6 +107,7 @@ impl AsyncIterPayload {
 }
 
 /// Channel-backed fetcher
+#[cfg(feature = "crossbeam_channel")]
 struct ChannelFetcher<D> {
     rx: RefCell<Option<WakeReceiver<D>>>,
 
@@ -112,10 +118,12 @@ struct ChannelFetcher<D> {
     convert: Box<dyn Fn(&mut ScopedContext, D) -> Result<Option<JSValue>, i32> + Send>,
 }
 
+#[cfg(feature = "crossbeam_channel")]
 impl<D: 'static> GcTrace for ChannelFetcher<D> {
     fn trace(&self, _tr: &mut GcTraceCtx) {}
 }
 
+#[cfg(feature = "crossbeam_channel")]
 impl<D: 'static> AsyncIteratorFetcher for ChannelFetcher<D> {
     fn try_fetch(&self, cx: &mut ScopedContext) -> Result<IterFetchStatus, i32> {
         let mut guard = self.rx.borrow_mut();
@@ -238,6 +246,7 @@ impl AsyncIterableIterator {
     /// - `Ok(Some(v))`    — yield `v`, iteration continues.
     /// - `Ok(None)`       — iteration ended.
     /// - `Err(_)`         — error, reject the promise.
+    #[cfg(feature = "crossbeam_channel")]
     pub fn create_with_receiver<D: Send + 'static>(
         ctx: &mut ScopedContext,
         rx: WakeReceiver<D>,
@@ -252,6 +261,7 @@ impl AsyncIterableIterator {
         )
     }
 
+    #[cfg(feature = "crossbeam_channel")]
     pub fn create_with_channel<D: Send + 'static>(
         ctx: &mut ScopedContext,
         convert: impl Fn(&mut ScopedContext, D) -> Result<Option<JSValue>, i32> + Send + 'static,

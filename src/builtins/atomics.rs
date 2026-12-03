@@ -15,7 +15,10 @@ use crate::{
     bigint::from_u64,
     bigint::to_bigint64,
     bigint::to_biguint64,
-    builtins::{bigint::to_big_int, promise::Promise},
+    builtins::{
+        bigint::to_big_int,
+        promise::{Promise, PromiseResultSlot},
+    },
     class::ClassID,
     context::ScopedContext,
     error::ErrCode,
@@ -791,6 +794,9 @@ pub fn js_atomics_wait_async(ctx: &mut ScopedContext, cc: CallContext) -> JSResu
     // Promise }). The Promise settles to "ok" when woken by `Atomics.notify`,
     // or "timed-out" on timeout. A worker thread performs the blocking wait so
     // the calling (agent) thread is never blocked.
+    //
+    // Delivery uses a `PromiseResultSlot` rather than a channel, so
+    // `Atomics.waitAsync` keeps working in a channel-less (minimal) build.
     let key = wait_key(&ta, nth as usize, width);
     let waiter: Waiter = Arc::new((Mutex::new(false), Condvar::new()));
     wait_registry()
@@ -815,7 +821,8 @@ pub fn js_atomics_wait_async(ctx: &mut ScopedContext, cc: CallContext) -> JSResu
         (q.max(0.0) * 1e6) as i64
     };
 
-    let (promise, tx) = Promise::create_with_channel::<&'static str>(ctx, str_val)?;
+    let slot = PromiseResultSlot::<&'static str>::new();
+    let promise = Promise::create_with_result_slot(ctx, slot.clone(), str_val)?;
 
     let worker_key = key;
     let worker_waiter = waiter.clone();
@@ -865,14 +872,16 @@ pub fn js_atomics_wait_async(ctx: &mut ScopedContext, cc: CallContext) -> JSResu
         }
         drop(guard);
         drop_waiter(worker_key, &worker_waiter);
-        // Deliver the value to the channel *first*, then drop the waiter count.
-        // The count must remain > 0 while the value is in the channel so a tick
-        // handler sees real pending work and drives the polling job that resolves
-        // the Promise. Decrementing before the send could let the event loop stop
-        // in the (tiny) window before the value arrives, leaving the Promise
-        // unresolved and the test hanging on `$DONE() not called`.
+
+        // Deliver the value to the slot *first*, then drop the waiter count.
+        // The slot commit wakes the parked event loop. The count must remain
+        // > 0 while the poller can still pick the value up so a tick handler
+        // sees real pending work and drives the polling job that resolves the
+        // Promise. Decrementing before the commit could let the event loop
+        // stop in the (tiny) window before the value arrives, leaving the
+        // Promise unresolved and the test hanging on `$DONE() not called`.
         let val = if woken { "ok" } else { "timed-out" };
-        let _ = tx.send(val);
+        let _ = slot.commit(val);
         wait_async_count.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
     });
 

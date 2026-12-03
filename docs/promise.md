@@ -75,6 +75,14 @@ host `convert` once. `create_with_result_slot` uses a shared, single-shot
 `Continue` instead of `Block` while the Promise has no reactions, so an
 unobserved promise does not keep the process alive.
 
+The channel-backed constructors (`create_with_receiver`, `create_with_channel`,
+and their `*_hold_when_awaited` variants) exist only with the
+`crossbeam_channel` feature. Without it the engine is built with no channel API
+at all, and the slot / job / executor constructors remain available — they do
+not depend on a channel. Host code that must compile in both builds should use
+`create_with_result_slot` (or `create_with_job`), which has identical semantics
+with or without channels.
+
 `Promise::into_future` registers a reaction (through the promise future
 registry) that stores the settled `Result<JSValue, JSValue>` and wakes the Rust
 `Waker`; `PromiseFuture::poll` returns `Pending` until the registry entry is
