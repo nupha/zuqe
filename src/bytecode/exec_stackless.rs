@@ -998,9 +998,22 @@ impl Bytecode {
             (0) => {
                 unsafe { sp.as_ref().unwrap() }
             };
-            ($idx:expr) => {
+            ($idx:expr) => {{
+                // A slot below the stack base is out of bounds by definition:
+                // it is the frame's argument/variable area, not the operand
+                // stack. Reading it yields whatever a previous frame left
+                // there, which is exactly the kind of bug that is invisible in
+                // release builds and depends on neighbouring memory in debug
+                // ones. Trip here instead of letting the value drive control
+                // flow.
+                debug_assert!(
+                    $idx >= 0 || unsafe { sp.offset_from(sp_base) as isize + $idx } >= 0,
+                    "operand stack read below stack base: sp_offset={}, index={}",
+                    unsafe { sp.offset_from(sp_base) },
+                    $idx
+                );
                 unsafe { sp.offset($idx as isize).as_ref().unwrap() }
-            };
+            }};
         }
         #[cfg(not(debug_assertions))]
         macro_rules! SP_REF {
@@ -3210,9 +3223,13 @@ impl Bytecode {
                         if let Some(re_id) = SP_VAL!(-1).as_int() {
                             let regexp = engine_ops::make_regexp(realm_scope, re_id)
                                 .unwrap_or(JSValue::EXCEPTION);
+                            // The result lands in the slot below the id and the
+                            // stack drops one, so it ends up at `-1` — checking
+                            // `-2` after the pop reads the stale slot below and
+                            // can trip on an unrelated leftover exception marker.
                             SP_PUT!(-2, regexp);
                             SP_GO!(-1);
-                            if unlikely(SP_REF!(-2).is_exception()) {
+                            if unlikely(SP_REF!(-1).is_exception()) {
                                 break ExecAction::Exception;
                             }
                         }
@@ -4379,6 +4396,17 @@ pub(crate) fn execute_trampoline(
 
             // ── Exception propagation ──
             ExecAction::Unwind => {
+                // Unwinding without a pending exception would let
+                // `Exception::No` masquerade as a thrown value: `to_value`
+                // turns it into `undefined`, which then travels as a bogus
+                // "error" (the module loader would cache it as an eval error).
+                // An interrupt is the one legitimate exception-free unwind.
+                if rt_ptr.interrupt_code.is_none() && rt_ptr.exception() == Exception::No {
+                    let _ = cur_trampoline_scope
+                        .scope_mut()
+                        .throw_internal_error("unwind without a pending exception");
+                }
+
                 let arena = unsafe { &mut *arena_ptr };
 
                 // Check for a finally (GOSUB marker) before freeing. An

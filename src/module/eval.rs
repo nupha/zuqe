@@ -118,7 +118,7 @@ impl ModuleDef {
                     JSModuleStatus::JS_MODULE_STATUS_EVALUATING_ASYNC
                         | JSModuleStatus::JS_MODULE_STATUS_EVALUATED
                 ));
-                debug_assert!(md.get_eval_error().is_undefined());
+                debug_assert!(md.get_eval_error().is_none());
 
                 if !md.async_evaluation() {
                     debug_assert_eq!(md.status(), JSModuleStatus::JS_MODULE_STATUS_EVALUATED);
@@ -145,12 +145,9 @@ impl ModuleDef {
                 debug_assert_eq!(md.status(), JSModuleStatus::JS_MODULE_STATUS_EVALUATED);
 
                 // reject
-                let err_val = md.get_eval_error();
-                let _ = md.resolving_func(1).call(
-                    ctx,
-                    JSValue::UNDEFINED,
-                    std::slice::from_ref(&err_val),
-                );
+                let _ =
+                    md.resolving_func(1)
+                        .call(ctx, JSValue::UNDEFINED, std::slice::from_ref(&err));
             }
         }
 
@@ -209,9 +206,7 @@ impl ModuleDef {
                 match worklist[top].module.status() {
                     JSModuleStatus::JS_MODULE_STATUS_EVALUATING_ASYNC
                     | JSModuleStatus::JS_MODULE_STATUS_EVALUATED => {
-                        let err = worklist[top].module.get_eval_error();
-                        if !err.is_undefined() {
-                            debug_assert!(!err.is_null());
+                        if let Some(err) = worklist[top].module.get_eval_error() {
                             result = Err(err);
                             break;
                         }
@@ -263,8 +258,7 @@ impl ModuleDef {
                         JSModuleStatus::JS_MODULE_STATUS_EVALUATING_ASYNC
                             | JSModuleStatus::JS_MODULE_STATUS_EVALUATED
                     ));
-                    let err = prev.get_eval_error();
-                    if !err.is_undefined() {
+                    if let Some(err) = prev.get_eval_error() {
                         result = Err(err);
                         break;
                     }
@@ -430,12 +424,12 @@ impl ModuleDef {
         };
 
         if md.status == JSModuleStatus::JS_MODULE_STATUS_EVALUATED {
-            debug_assert!(!md.get_eval_error().is_undefined());
+            debug_assert!(md.get_eval_error().is_some());
             return Ok(JSValue::UNDEFINED);
         }
 
         debug_assert_eq!(md.status, JSModuleStatus::JS_MODULE_STATUS_EVALUATING_ASYNC);
-        debug_assert!(md.get_eval_error().is_undefined());
+        debug_assert!(md.get_eval_error().is_none());
         debug_assert!(md.async_evaluation());
 
         md.set_evaluated(ctx);
@@ -452,7 +446,7 @@ impl ModuleDef {
 
         for mut m in exec_list {
             if m.status() == JSModuleStatus::JS_MODULE_STATUS_EVALUATED {
-                debug_assert!(!m.get_eval_error().is_undefined());
+                debug_assert!(m.get_eval_error().is_some());
             } else if m.has_tla() {
                 m.execute_async_module(ctx)?;
             } else {
@@ -486,7 +480,7 @@ impl ModuleDef {
         let err_val = cc.arg(0);
 
         if md.status() == JSModuleStatus::JS_MODULE_STATUS_EVALUATED {
-            debug_assert!(!md.get_eval_error().is_undefined());
+            debug_assert!(md.get_eval_error().is_some());
             return Ok(JSValue::UNDEFINED);
         }
 
@@ -494,7 +488,7 @@ impl ModuleDef {
             md.status(),
             JSModuleStatus::JS_MODULE_STATUS_EVALUATING_ASYNC
         );
-        debug_assert!(md.get_eval_error().is_undefined());
+        debug_assert!(md.get_eval_error().is_none());
         debug_assert!(md.async_evaluation());
 
         md.set_eval_error(ctx, err_val);
@@ -569,16 +563,13 @@ fn gather_module_ancestors(
     }
 
     for mut m in module.async_parents().iter().copied() {
-        if !exec_list.contains(&m)
-            && m.cycle_root()
-                .is_some_and(|x| x.get_eval_error().is_undefined())
-        {
+        if !exec_list.contains(&m) && m.cycle_root().is_some_and(|x| x.get_eval_error().is_none()) {
             debug_assert_eq!(
                 m.status(),
                 JSModuleStatus::JS_MODULE_STATUS_EVALUATING_ASYNC
             );
             debug_assert!(m.async_evaluation());
-            debug_assert!(m.get_eval_error().is_undefined());
+            debug_assert!(m.get_eval_error().is_none());
             debug_assert!(m.pending_async_dependencies > 0);
 
             let adep = m.pending_async_dependencies;

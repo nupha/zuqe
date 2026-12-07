@@ -86,8 +86,10 @@ pub struct ModuleDefImpl {
     promise: WriteBarrier<Option<Promise>>, // corresponds to spec field: capability
     resolving_funcs: [WriteBarrier<JSValue>; 2], // corresponds to spec field: capability
 
-    /// undefined means no exception
-    eval_error: WriteBarrier<JSValue>,
+    /// `None` means no exception. A JS exception value may legitimately be
+    /// `undefined` (`throw undefined`), so the empty state cannot be spelled
+    /// as a JSValue sentinel.
+    eval_error: WriteBarrier<Option<JSValue>>,
     /// the `import.meta` object of module
     meta_obj: WriteBarrier<Option<Object>>,
 
@@ -150,7 +152,7 @@ impl ModuleDefImpl {
 
             promise: WriteBarrier::new(None),
             resolving_funcs: [const { WriteBarrier::new(JSValue::UNDEFINED) }; 2],
-            eval_error: WriteBarrier::new(JSValue::UNDEFINED),
+            eval_error: WriteBarrier::new(None),
 
             meta_obj: WriteBarrier::new(None),
             attributes: WriteBarrier::new(JSValue::UNDEFINED),
@@ -193,9 +195,9 @@ impl ModuleDefImpl {
         self.has_tla = b;
     }
 
-    /// get eval error. undefined means no exception.
+    /// Get the cached evaluation error. `None` means the module has no error.
     #[inline(always)]
-    pub(crate) fn get_eval_error(&self) -> JSValue {
+    pub(crate) fn get_eval_error(&self) -> Option<JSValue> {
         self.eval_error.get()
     }
 
@@ -302,11 +304,11 @@ impl ModuleDefImpl {
         self.attributes.set_node(ctx, owner, attrs);
     }
 
-    /// set eval error, can't be undefined or null
+    /// Cache the evaluation error. Any JS value is a legal throw payload,
+    /// including `undefined` and `null`.
     pub(crate) fn set_eval_error(&mut self, ctx: &ScopedContext, err_val: JSValue) {
-        debug_assert!(!err_val.is_undefined_or_null());
         let owner = self.gc_head_ptr();
-        self.eval_error.set_node(ctx, owner, err_val);
+        self.eval_error.set_node(ctx, owner, Some(err_val));
     }
 
     /// get module `import.meta` object.
@@ -555,8 +557,7 @@ impl ModuleDef {
         if self.resolved {
             // Per ECMAScript spec §16.2.1.7: if module is in "errored" state,
             // re-throw the cached error on subsequent import attempts.
-            let eval_error = self.eval_error.get();
-            if !eval_error.is_undefined() {
+            if let Some(eval_error) = self.eval_error.get() {
                 return Err(ctx.throw_value(eval_error));
             }
             return Ok(());
