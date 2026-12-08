@@ -2,7 +2,7 @@
 
 While VM executes bytecode, fuel is consumed periodically at safepoints/backedges; when fuel is exhausted, the slow path invokes a preempt handler to decide whether to preempt the current run. Used for execution budgets, wall-clock deadlines, and periodic yields.
 
-## Concept separation (do not mix)
+## Concept separation (do not confuse)
 
 - **preempt (this mechanism)**: while JS is executing, a cooperative check/preemption at VM safepoints.
 - **runtime termination interrupt**: `rt.interrupt(code)` / `rt.take_interrupt()`. Semantics: terminate the runtime (e.g. `process.exit`), make `run_async` return `Interrupted`. Not preempt.
