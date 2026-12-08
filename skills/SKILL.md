@@ -58,6 +58,7 @@ read the GC safety rules first.
 | **Workflow and checklist** | [workflow-checklist.md](references/workflow-checklist.md)       | Start every task here: requirement-to-path workflow, then the per-area review checklist to run before commit                                                                                               |
 | **Basics**                 | [Basics: Runtime, Context, and Execution](references/basics.md) | First page for a new host: choose Cargo features, create a Runtime and Context, run a script or module and read the ExitStatus, name the entry correctly, cap memory and stack, install the module loader  |
 | **Event loop and timers**  | [event-loop.md](references/event-loop.md)                       | Park/deadline model: `set_poll_hint` + `JobState::Block/Continue`, host-injected `set_deadline_waker`, `WakeHandle`, and how to make timers/IO waits wake a parked loop without busy-spinning                |
+| **Preempt**                 | [preempt.md](references/preempt.md)                     | Cooperative fuel-based safepoint preemption for running bytecode (`set_preempt`); distinct from runtime termination interrupt and park wake                                                             |
 | **Promise and Future**     | [promise.md](references/promise.md)                             | Bridging JS and Rust async: return a Promise that settles later, `await` a JS Promise in Rust, hand results over from threads or blocking IO, decide whether an unobserved Promise keeps the process alive |
 
 ### JIT

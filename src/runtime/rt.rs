@@ -54,9 +54,11 @@ fn default_sab_funcs() -> JSSharedArrayBufferFunctions {
     }
 }
 
-/// interrupt returns true to break execution
-pub trait InterruptFn: Fn(&RuntimeImpl) -> bool {}
-impl<C> InterruptFn for C where C: Fn(&RuntimeImpl) -> bool {}
+/// Run-preempt handler called when safepoint fuel is exhausted.
+/// Return `true` to preempt/stop the current run at the safepoint; `false` to
+/// continue (engine refills fuel). Runs cooperatively at VM safepoints only.
+pub trait PreemptFn: Fn(&RuntimeImpl) -> bool {}
+impl<C> PreemptFn for C where C: Fn(&RuntimeImpl) -> bool {}
 
 /// Host-defined per-runtime state, attached once at creation via
 /// [`Runtime::create_with`](super::Runtime::create_with) and accessed through
@@ -215,7 +217,11 @@ pub struct RuntimeImpl {
     #[deprecated]
     pub(crate) host_promise_rejection_tracker_opaque: *mut c_void,
 
-    pub(crate) interrupt_handler: Option<Box<dyn InterruptFn>>,
+    /// Cooperative preempt hook (bytecode safepoints). Not a runtime
+    /// termination interrupt (`interrupt()` / `take_interrupt()`).
+    pub(crate) preempt_handler: Option<Box<dyn PreemptFn>>,
+    /// Fuel budget between preempt checks. 0 disables preempt checks.
+    pub(crate) preempt_fuel: u32,
 
     /// Event-loop park state: lets `Parked` rounds suspend the driving thread
     /// (async parker thread / sync condvar) instead of hot-spinning. Shared
@@ -503,7 +509,8 @@ impl RuntimeImpl {
             gc_pending_promises: Vec::new(),
             gc_pending_async_states: Vec::new(),
 
-            interrupt_handler: None,
+            preempt_handler: None,
+            preempt_fuel: 0,
 
             park: Arc::new(ParkState::new()),
 
@@ -763,6 +770,13 @@ impl RuntimeImpl {
     /// Take the interrupt exit code, if any. Clears the flag.
     pub const fn take_interrupt(&mut self) -> Option<ExitCode> {
         self.interrupt_code.take()
+    }
+
+    /// Whether an interrupt flag is set. Use this instead of
+    /// `interrupt_code.is_some()` at hot-path check sites.
+    #[inline(always)]
+    pub const fn has_interrupt(&self) -> bool {
+        self.interrupt_code.is_some()
     }
 
     /// Get mutable reference to the VmStack for stackless frame ops.

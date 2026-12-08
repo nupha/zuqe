@@ -57,10 +57,6 @@ pub(crate) const HEAP_BUF_CACHE_MAX: usize = 8;
 /// malloc/free off the call path.
 pub(crate) const FRAME_POOL_MAX: usize = 64;
 
-/// Interrupt-callback poll interval in executed opcodes. Large enough to keep
-/// the per-opcode cost negligible, small enough to call the callback often.
-pub(crate) const JS_INTERRUPT_COUNTER_INIT: i32 = 10000;
-
 /// Maximum bytecode stack depth of a single function. A hard upper bound
 /// imposed by the `u16` stack-size encoding — not a tuning knob.
 pub(crate) const VM_STACK_LEN_MAX: u16 = 65534;

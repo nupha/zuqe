@@ -398,7 +398,7 @@ fn catch_in_frame_at(
     arena.frame_mut(cur_frame_idx).cur_sp_offset = sp_offset;
 
     // Interrupt bypasses catch handling — it is not a JS exception.
-    if rt.interrupt_code.is_some() {
+    if rt.has_interrupt() {
         return None;
     }
 
@@ -796,7 +796,7 @@ impl Bytecode {
                     realm_scope = unsafe { &mut *scope_ptr };
 
                     // An interrupt bypasses catch and finally handling.
-                    if rt.interrupt_code.is_some() {
+                    if rt.has_interrupt() {
                         if is_start {
                             return ExecAction::Unwind;
                         }
@@ -893,7 +893,7 @@ impl Bytecode {
             // An interrupt is control flow, not a JS exception: it bypasses
             // catch handling entirely. Otherwise a caller's `catch` could
             // swallow an interrupt raised in a callee.
-            if rt.interrupt_code.is_some() {
+            if rt.has_interrupt() {
                 return ExecAction::Unwind;
             }
 
@@ -3018,7 +3018,7 @@ impl Bytecode {
                             #[cfg(feature = "jit")]
                             jit_note_backedge!();
 
-                            if unlikely(realm_scope.poll_interrupts()) {
+                            if unlikely(realm_scope.poll_preempt()) {
                                 break ExecAction::Exception;
                             }
                         }
@@ -3062,7 +3062,7 @@ impl Bytecode {
                                 #[cfg(feature = "jit")]
                                 jit_note_backedge!();
 
-                                if unlikely(realm_scope.poll_interrupts()) {
+                                if unlikely(realm_scope.poll_preempt()) {
                                     break ExecAction::Exception;
                                 }
                             }
@@ -3914,7 +3914,7 @@ impl Bytecode {
                         if callers.is_empty() {
                             return ExecAction::Unwind;
                         }
-                        if rt.interrupt_code.is_none()
+                        if !rt.has_interrupt()
                             && let Some((finally_pc, finally_sp)) =
                                 arena_mut!().find_finally_in_frame(cur_frame_idx, bytecodes.len())
                         {
@@ -4401,7 +4401,7 @@ pub(crate) fn execute_trampoline(
                 // turns it into `undefined`, which then travels as a bogus
                 // "error" (the module loader would cache it as an eval error).
                 // An interrupt is the one legitimate exception-free unwind.
-                if rt_ptr.interrupt_code.is_none() && rt_ptr.exception() == Exception::No {
+                if !rt_ptr.has_interrupt() && rt_ptr.exception() == Exception::No {
                     let _ = cur_trampoline_scope
                         .scope_mut()
                         .throw_internal_error("unwind without a pending exception");
@@ -4412,7 +4412,7 @@ pub(crate) fn execute_trampoline(
                 // Check for a finally (GOSUB marker) before freeing. An
                 // interrupt bypasses handlers: the GOSUB scan would read its
                 // leftover operand stack as a pc.
-                let found_finally = if rt_ptr.interrupt_code.is_some() {
+                let found_finally = if rt_ptr.has_interrupt() {
                     None
                 } else {
                     arena.find_finally_in_frame(cur_frame_idx, cur_bc.opcodes().len())

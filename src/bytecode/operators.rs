@@ -400,7 +400,7 @@ pub(crate) fn js_for_in_next(ctx: &mut ScopedContext, sp: *mut JSValue) -> Resul
                         it.obj.set_node(ctx, enum_obj.gc_node_ptr(), Some(up));
 
                         // must check for timeout to avoid infinite loop
-                        if ctx.poll_interrupts() {
+                        if ctx.poll_preempt() {
                             return Err(-1);
                         }
 

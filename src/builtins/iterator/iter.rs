@@ -128,7 +128,7 @@ impl ForInIterPayload {
             }
 
             // avoid infinite loop
-            if ctx.poll_interrupts() {
+            if ctx.poll_preempt() {
                 return Err(-1);
             }
         }

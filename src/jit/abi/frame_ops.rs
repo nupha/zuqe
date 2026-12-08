@@ -280,7 +280,7 @@ pub(super) unsafe extern "C" fn h_safepoint(f: *mut JitExecFrame) -> u32 {
         // gate needs them.
         f.backedges = f.backedges.saturating_add(1);
         let scope = scope_of(f);
-        if scope.poll_interrupts() {
+        if scope.poll_preempt() {
             return HELPER_INTERRUPT;
         }
 

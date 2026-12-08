@@ -13,7 +13,7 @@ mod tick;
 pub use {
     handle::Runtime,
     park::{DeadlineWaker, WakeHandle},
-    rt::{RuntimeImpl, RuntimeUserState},
+    rt::{PreemptFn, RuntimeImpl, RuntimeUserState},
     tick::TickStatus,
 };
 

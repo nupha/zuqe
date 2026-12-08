@@ -78,8 +78,10 @@ pub struct ContextImpl {
     /// Random number generator state
     pub(crate) random_state: u64,
 
-    /// Interrupt counter for async operations
-    pub(crate) interrupt_counter: Cell<i32>,
+    /// Run-preempt fuel counter: decremented at safepoints/backedges while
+    /// executing bytecode; when it reaches 0 the preempt handler is consulted.
+    /// 0 while preemption is disabled.
+    pub(crate) preempt_counter: Cell<u32>,
 
     /// List of loaded modules
     pub(crate) loaded_modules: Vec<ModuleDef>,
@@ -204,7 +206,7 @@ impl ContextImpl {
             global_var_obj: None,
 
             random_state: 0,
-            interrupt_counter: Cell::new(0),
+            preempt_counter: Cell::new(0),
             loaded_modules: Vec::new(),
 
             allow_eval: true,

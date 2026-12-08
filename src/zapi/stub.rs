@@ -24,13 +24,14 @@ use zuqe_zapi::ffi::{
     ZQ_CONST_VALUE_SLOT_UNDEFINED, ZQ_CONST_VALUE_SLOT_ZERO, ZQ_FIELD_BOOL, ZQ_FIELD_FLOAT,
     ZQ_FIELD_FUNC, ZQ_FIELD_GETSET, ZQ_FIELD_INT, ZQ_FIELD_STR, ZQ_FIELD_UNDEFINED, ZQ_MEMBER_BOOL,
     ZQ_MEMBER_FLOAT, ZQ_MEMBER_GETSET, ZQ_MEMBER_INT, ZQ_MEMBER_METHOD, ZQ_MEMBER_STR,
-    ZQ_MEMBER_UNDEFINED, ZQ_PROP_CONFIGURABLE, ZQ_PROP_ENUMERABLE, ZQ_PROP_KIND_ACCESSOR,
-    ZQ_PROP_KIND_DATA, ZQ_PROP_WRITABLE, ZQ_VALUE_TYPE_BIGINT, ZQ_VALUE_TYPE_BOOL,
-    ZQ_VALUE_TYPE_EXCEPTION, ZQ_VALUE_TYPE_FUNCTION, ZQ_VALUE_TYPE_NULL, ZQ_VALUE_TYPE_NUMBER,
-    ZQ_VALUE_TYPE_OBJECT, ZQ_VALUE_TYPE_STRING, ZQ_VALUE_TYPE_SYMBOL, ZQ_VALUE_TYPE_UNDEFINED,
-    ZqApi, ZqBodyFn, ZqCallInfoS, ZqClassDef, ZqDropFn, ZqFieldDef, ZqGcTraceCtxS, ZqGcTraceFn,
-    ZqJobRunFn, ZqJobTraceFn, ZqMemberDef, ZqPromiseCapabilityS, ZqPropertyDescriptorS, ZqRawCtx,
-    ZqRawValue, ZqRuntime, ZqWakeHandleS,
+    ZQ_MEMBER_UNDEFINED, ZQ_PROMISE_KEEPALIVE_ALWAYS, ZQ_PROMISE_KEEPALIVE_WHILE_OBSERVED,
+    ZQ_PROP_CONFIGURABLE, ZQ_PROP_ENUMERABLE, ZQ_PROP_KIND_ACCESSOR, ZQ_PROP_KIND_DATA,
+    ZQ_PROP_WRITABLE, ZQ_VALUE_TYPE_BIGINT, ZQ_VALUE_TYPE_BOOL, ZQ_VALUE_TYPE_EXCEPTION,
+    ZQ_VALUE_TYPE_FUNCTION, ZQ_VALUE_TYPE_NULL, ZQ_VALUE_TYPE_NUMBER, ZQ_VALUE_TYPE_OBJECT,
+    ZQ_VALUE_TYPE_STRING, ZQ_VALUE_TYPE_SYMBOL, ZQ_VALUE_TYPE_UNDEFINED, ZqApi, ZqBodyFn,
+    ZqCallInfoS, ZqClassDef, ZqDropFn, ZqFieldDef, ZqGcTraceCtxS, ZqGcTraceFn, ZqJobRunFn,
+    ZqJobTraceFn, ZqMemberDef, ZqPromiseCapabilityS, ZqPropertyDescriptorS, ZqRawCtx, ZqRawValue,
+    ZqResultSlotS, ZqRuntime, ZqWakeHandleS,
 };
 
 /// The oldest extension ABI this host still loads.
@@ -1263,6 +1264,202 @@ pub struct ZqWakeHandle {
     wake: crate::runtime::WakeHandle,
 }
 
+// ── result slot FFI (single source of truth = engine PromiseResultSlot) ──
+
+/// Type-erased payload committed through the FFI slot.
+struct ZapiSlotPayload {
+    ptr: *mut c_void,
+    drop: Option<ZqDropFn>,
+}
+
+unsafe impl Send for ZapiSlotPayload {}
+
+impl Drop for ZapiSlotPayload {
+    fn drop(&mut self) {
+        if let Some(f) = self.drop.take()
+            && !self.ptr.is_null()
+        {
+            unsafe { f(self.ptr) };
+            self.ptr = std::ptr::null_mut();
+        }
+    }
+}
+
+impl ZapiSlotPayload {
+    /// Hand the raw pointer to the convert callback, which takes ownership.
+    /// Disarms the drop hook so it does not free the value a second time.
+    fn take_ptr(&mut self) -> *mut c_void {
+        self.drop = None;
+        let p = self.ptr;
+        self.ptr = std::ptr::null_mut();
+        p
+    }
+}
+
+/// Opaque handle wrapping the engine's `PromiseResultSlot<ZapiSlotPayload>`.
+#[repr(transparent)]
+struct ZapiResultSlotHandle {
+    slot: crate::builtins::promise::PromiseResultSlot<ZapiSlotPayload>,
+}
+
+fn zapi_keep_alive(v: i32) -> crate::builtins::promise::PromiseKeepAlive {
+    match v {
+        ZQ_PROMISE_KEEPALIVE_WHILE_OBSERVED => {
+            crate::builtins::promise::PromiseKeepAlive::WhileObserved
+        }
+        _ => crate::builtins::promise::PromiseKeepAlive::Always,
+    }
+}
+
+unsafe extern "C" fn zapi_result_slot_new(env: ZqRawCtx) -> *mut ZqResultSlotS {
+    let ctx = unsafe { ctx_from_env(env) };
+    let h = Box::new(ZapiResultSlotHandle {
+        slot: crate::builtins::promise::PromiseResultSlot::new(ctx),
+    });
+    Box::into_raw(h) as *mut ZqResultSlotS
+}
+
+unsafe extern "C" fn zapi_result_slot_clone(slot: *mut ZqResultSlotS) -> *mut ZqResultSlotS {
+    if slot.is_null() {
+        return std::ptr::null_mut();
+    }
+    let h = unsafe { &*(slot as *const ZapiResultSlotHandle) };
+    let cloned = Box::new(ZapiResultSlotHandle {
+        slot: h.slot.clone(),
+    });
+    Box::into_raw(cloned) as *mut ZqResultSlotS
+}
+
+unsafe extern "C" fn zapi_result_slot_commit(
+    slot: *mut ZqResultSlotS,
+    payload: *mut c_void,
+    drop_payload: Option<ZqDropFn>,
+) -> i32 {
+    if slot.is_null() {
+        // Ownership stays with the caller on failure (see the ABI doc).
+        return -1;
+    }
+    let h = unsafe { &*(slot as *const ZapiResultSlotHandle) };
+    match h.slot.commit(ZapiSlotPayload {
+        ptr: payload,
+        drop: drop_payload,
+    }) {
+        Ok(()) => 0,
+        Err(mut p) => {
+            // Already committed: disarm the drop hook so the payload stays the
+            // caller's to free, matching the `-1` ownership contract.
+            let _ = p.take_ptr();
+            -1
+        }
+    }
+}
+
+unsafe extern "C" fn zapi_result_slot_drop(slot: *mut ZqResultSlotS) {
+    if !slot.is_null() {
+        drop(unsafe { Box::from_raw(slot as *mut ZapiResultSlotHandle) });
+    }
+}
+
+/// Take a committed payload for a self-driving consumer (async iterator).
+///
+/// `ZQ_SLOT_ABANDONED` is reported when the slot is empty and every committer
+/// is gone, so nothing can ever arrive: the consumer must stop instead of
+/// polling forever.
+unsafe extern "C" fn zapi_result_slot_take(slot: *mut ZqResultSlotS, out: *mut *mut c_void) -> i32 {
+    if slot.is_null() {
+        return zuqe_zapi::ffi::ZQ_SLOT_ABANDONED;
+    }
+    let h = unsafe { &*(slot as *const ZapiResultSlotHandle) };
+    if let Some(mut payload) = h.slot.try_take() {
+        unsafe { *out = payload.take_ptr() };
+        return zuqe_zapi::ffi::ZQ_SLOT_VALUE;
+    }
+    if h.slot.committers_gone() {
+        return zuqe_zapi::ffi::ZQ_SLOT_ABANDONED;
+    }
+    zuqe_zapi::ffi::ZQ_SLOT_EMPTY
+}
+
+struct ZapiConvertData {
+    convert: unsafe extern "C" fn(
+        env: ZqRawCtx,
+        convert_data: *mut c_void,
+        payload: *mut c_void,
+    ) -> ZqRawValue,
+    drop_convert_data: ZqDropFn,
+    data: *mut c_void,
+}
+
+impl Drop for ZapiConvertData {
+    fn drop(&mut self) {
+        unsafe { (self.drop_convert_data)(self.data) };
+    }
+}
+
+unsafe extern "C" fn zapi_create_promise_with_result_slot(
+    env: ZqRawCtx,
+    slot: *mut ZqResultSlotS,
+    keep_alive: i32,
+    convert: unsafe extern "C" fn(
+        env: ZqRawCtx,
+        convert_data: *mut c_void,
+        payload: *mut c_void,
+    ) -> ZqRawValue,
+    drop_convert_data: ZqDropFn,
+    convert_data: *mut c_void,
+    roots: *const ZqRawValue,
+    roots_len: usize,
+) -> ZqRawValue {
+    let ctx = unsafe { ctx_from_env(env) };
+    if slot.is_null() {
+        let _ = ctx.throw_internal_error("result slot is null");
+        unsafe { drop_convert_data(convert_data) };
+        return ZQ_API_TABLE.const_values[zuqe_zapi::ffi::ZQ_CONST_VALUE_SLOT_EXCEPTION];
+    }
+    // Borrow the slot; caller retains ownership of the handle.
+    let h = unsafe { &*(slot as *const ZapiResultSlotHandle) };
+    let slot_clone = h.slot.clone();
+    let conv = ZapiConvertData {
+        convert,
+        drop_convert_data,
+        data: convert_data,
+    };
+    // JS values `convert` will use on a later tick: the engine keeps them
+    // reachable for as long as the job lives.
+    let roots: Vec<JSValue> = if roots.is_null() || roots_len == 0 {
+        Vec::new()
+    } else {
+        unsafe { std::slice::from_raw_parts(roots, roots_len) }
+            .iter()
+            .map(|r| JSValue(*r, std::marker::PhantomData))
+            .collect()
+    };
+
+    match crate::builtins::promise::Promise::create_with_result_slot_roots(
+        ctx,
+        slot_clone,
+        zapi_keep_alive(keep_alive),
+        roots,
+        move |cx, mut payload: ZapiSlotPayload| {
+            let env = cx as *mut ScopedContext as ZqRawCtx;
+            // The convert callback takes ownership of the boxed payload and
+            // frees it, so the slot's drop hook must not also run.
+            let payload_ptr = payload.take_ptr();
+            let conv = conv;
+            let raw = unsafe { (conv.convert)(env, conv.data, payload_ptr) };
+            if raw == ZQ_API_TABLE.const_values[zuqe_zapi::ffi::ZQ_CONST_VALUE_SLOT_EXCEPTION] {
+                // `convert` reported failure; the engine rejects the Promise
+                // with the pending exception.
+                return Err(-1);
+            }
+            Ok(JSValue(raw, std::marker::PhantomData))
+        },
+    ) {
+        Ok(p) => JSValue::from(p).0,
+        Err(_) => ZQ_API_TABLE.const_values[zuqe_zapi::ffi::ZQ_CONST_VALUE_SLOT_EXCEPTION],
+    }
+}
+
 /// Create a waker bound to the env's runtime event loop (JS thread).
 unsafe extern "C" fn zapi_new_waker(env: ZqRawCtx) -> *mut ZqWakeHandleS {
     let ctx = unsafe { ctx_from_env(env) };
@@ -2300,6 +2497,14 @@ pub(crate) fn new_zapi() -> Box<ZqApi> {
         get_runtime: zapi_get_runtime,
 
         new_async_iterator: zapi_new_async_iterator,
+
+        // ── promise result slot (single source of truth) ──
+        result_slot_new: zapi_result_slot_new,
+        result_slot_clone: zapi_result_slot_clone,
+        result_slot_commit: zapi_result_slot_commit,
+        result_slot_drop: zapi_result_slot_drop,
+        result_slot_take: zapi_result_slot_take,
+        create_promise_with_result_slot: zapi_create_promise_with_result_slot,
     })
 }
 

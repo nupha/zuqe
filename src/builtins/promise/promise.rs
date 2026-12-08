@@ -25,7 +25,7 @@ use crate::{
 #[cfg(feature = "crossbeam_channel")]
 use crate::{TryRecvError, WakeReceiver};
 
-use super::{JobGcTrace2, PromiseReaction, PromiseResolvePayload};
+use super::{JobGcTrace2, JobGcTraceRoots, PromiseReaction, PromiseResolvePayload};
 
 pub type JSHostPromiseRejectionTracker = fn(
     ctx: &mut ContextImpl,
@@ -208,6 +208,19 @@ impl<D: Send + 'static> PromiseResultSlot<D> {
 
     pub fn is_empty(&self) -> bool {
         self.data.value.lock().unwrap().is_none()
+    }
+
+    /// Whether every committer is gone, so no value can ever be committed.
+    ///
+    /// A consumer that drives the slot itself (rather than through a polling
+    /// job) uses this to stop instead of waiting forever. Holds while the lock
+    /// is taken so a concurrent `commit` is never mistaken for abandonment.
+    pub fn committers_gone(&self) -> bool {
+        let guard = self.data.value.lock().unwrap();
+        if guard.is_some() {
+            return false;
+        }
+        Arc::strong_count(&self.data) == 1
     }
 
     /// Submit a value into the slot.
@@ -442,6 +455,18 @@ impl Promise {
         ctx: &mut ScopedContext,
         job: impl Fn(&mut ScopedContext, Promise, &[JSValue; 2]) -> Result<JobState, i32> + 'static,
     ) -> Result<Self, i32> {
+        Self::create_with_job_inner_roots(ctx, Vec::new(), job)
+    }
+
+    /// [`create_with_job_inner`](Self::create_with_job_inner) with extra GC
+    /// roots: JS values `convert` will use on a later tick (a callback it was
+    /// built from, say) that nothing else keeps alive. They are marked on every
+    /// GC cycle for as long as the job lives.
+    fn create_with_job_inner_roots(
+        ctx: &mut ScopedContext,
+        roots: Vec<JSValue>,
+        job: impl Fn(&mut ScopedContext, Promise, &[JSValue; 2]) -> Result<JobState, i32> + 'static,
+    ) -> Result<Self, i32> {
         let promise = Self(
             ctx.ordinary_create_from_constructor_payload(
                 JSValue::UNDEFINED,
@@ -453,7 +478,7 @@ impl Promise {
         let rr = promise.create_resolving_functions(ctx)?;
         ctx.queue_job(
             move |cx| job(cx, promise, &rr),
-            JobGcTrace2 { a: rr[0], b: rr[1] },
+            JobGcTraceRoots { rr, roots },
         );
 
         ctx.rt_mut().gc_pending_promises.push(promise);
@@ -476,9 +501,22 @@ impl Promise {
         keep_alive: PromiseKeepAlive,
         convert: impl FnOnce(&mut ScopedContext, D) -> JSResult + 'static,
     ) -> Result<Self, i32> {
-        if !slot.is_empty() {
-            return Err(ctx.throw_internal_error("promise result slot is not empty"));
-        }
+        Self::create_with_result_slot_roots(ctx, slot, keep_alive, Vec::new(), convert)
+    }
+
+    /// [`create_with_result_slot`](Self::create_with_result_slot) with extra GC
+    /// roots, for a `convert` built from raw JS handles: they stay reachable
+    /// while the job waits, so a collection between install and commit cannot
+    /// free them.
+    pub fn create_with_result_slot_roots<D: Send + 'static>(
+        ctx: &mut ScopedContext,
+        slot: PromiseResultSlot<D>,
+        keep_alive: PromiseKeepAlive,
+        roots: Vec<JSValue>,
+        convert: impl FnOnce(&mut ScopedContext, D) -> JSResult + 'static,
+    ) -> Result<Self, i32> {
+        // A value already committed is fine: a producer thread can settle
+        // before the job is installed, and the first poll takes it.
 
         // The job keeps a strong `Arc` for its whole lifetime, so a value
         // committed right before the committers drop their references stays
@@ -488,13 +526,17 @@ impl Promise {
         let data = slot.data.clone();
         let convert_slot = Rc::new(RefCell::new(Some(convert)));
 
-        Promise::create_with_job_inner(ctx, move |cx, promise, rr| {
+        Promise::create_with_job_inner_roots(ctx, roots, move |cx, promise, rr| {
             let Some(value) = data.value.lock().unwrap().take() else {
                 if Arc::strong_count(&data) == 1 {
                     #[cfg(debug_assertions)]
-                    eprintln!("[promise result slot] dropped without commit");
-                    // All committers dropped without committing: stop polling and
-                    // drop captured refs to avoid a dangling/leaking job.
+                    debug_assert!(false, "[promise result slot] dropped without commit");
+                    // All committers dropped without committing, so no value can
+                    // ever arrive: reject instead of leaving the caller pending
+                    // forever. Ends the job either way.
+                    let _ = cx.throw_internal_error("promise result slot dropped without commit");
+                    let reason = cx.take_exception().to_value(cx);
+                    rr[1].call(cx, JSValue::UNDEFINED, std::slice::from_ref(&reason))?;
                     return Ok(JobState::Done);
                 }
                 let wait = match keep_alive {
@@ -511,8 +553,18 @@ impl Promise {
             };
 
             if let Some(conv) = convert_slot.borrow_mut().take() {
-                let v = conv(cx, value)?;
-                rr[0].call(cx, JSValue::UNDEFINED, std::slice::from_ref(&v))?;
+                match conv(cx, value) {
+                    Ok(v) => {
+                        rr[0].call(cx, JSValue::UNDEFINED, std::slice::from_ref(&v))?;
+                    }
+                    // A failed conversion must reject, not escape the job: an
+                    // `Err` out of the job drops it without settling, leaving
+                    // the caller's Promise pending forever.
+                    Err(_) => {
+                        let reason = cx.take_exception().to_value(cx);
+                        rr[1].call(cx, JSValue::UNDEFINED, std::slice::from_ref(&reason))?;
+                    }
+                }
                 Ok(JobState::Done)
             } else {
                 #[cfg(debug_assertions)]

@@ -178,11 +178,13 @@ the loop automatically on send/drop, so producers cannot forget to wake.
   running. A tight JS loop, heavy synchronous computation, or a long
   synchronous native job on the JS thread keeps control from returning to
   `tick()`/park, so the deadline (even if the host wakes on time) is observed
-  late. With no interrupt handler installed, `poll_interrupts` is a no-op and
-  there is no forced yield; an interrupt handler (`set_interrupt_handler`) can
-  enforce a time budget but only by interrupting/aborting, not
-  suspending-and-resuming. For timer-sensitive hosts, keep JS work chunked and
-  yield back to the loop (split into jobs/timers/microtasks).
+  late. With no preempt hook installed there is no forced yield; a
+  preempt hook (`set_preempt(fuel, handler)`, `fuel==0` disables) can
+  enforce a budget at VM safepoints but only by cooperatively preempting/aborting
+  the run, not suspending-and-resuming. For timer-sensitive hosts, keep JS work
+  chunked and yield back to the loop (split into jobs/timers/microtasks). Do not
+  confuse this with runtime termination interrupt (`Runtime::interrupt` /
+  `take_interrupt`) or with park wake (`wake_handle` / `deadline_waker`).
 - **Returned `Continue` for work that must keep the process alive.** The loop
   may go idle and the host may exit while the work is still pending. Use
   `Block` for ref'd/required waits; use `Continue` for unref'd/optional waits.

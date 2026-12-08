@@ -4,8 +4,8 @@
 mod core;
 mod ctx;
 mod global;
-mod interrupt;
 mod intrinsic;
+mod preempt;
 mod scope;
 
 pub use {

@@ -138,7 +138,7 @@ pub(super) fn tick_tree(mut rt: RuntimePtr) -> TickStatus {
 
     // A root interrupt (e.g. `process.exit`) stops the whole tree.
     #[cfg(feature = "child_runtime")]
-    if (&*rt).is_root() && (&*rt).interrupt_code.is_some() {
+    if (&*rt).is_root() && (&*rt).has_interrupt() {
         return TickStatus::Idle;
     }
 

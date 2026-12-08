@@ -99,10 +99,10 @@ fn js_evalScript(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     });
 
     if lev == 1 {
-        // install the interrupt handler
-        ctx.rt_mut().set_interrupt_handler(|_| {
+        // install preempt hook (cooperative safepoint check, not OS interrupt)
+        ctx.rt_mut().set_preempt(10000, |_| {
             let s = OS_PENDING_SIGNALS.get();
-            (s >> libc::SIGINT) & 1 != 0 // break if has SIGINT
+            (s >> libc::SIGINT) & 1 != 0 // preempt if SIGINT pending
         });
     }
 
@@ -129,8 +129,8 @@ fn js_evalScript(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
         n - 1
     });
     if lev == 0 {
-        // remove the interrupt handler
-        ctx.rt_mut().unset_interrupt_handler();
+        // remove the preempt hook
+        ctx.rt_mut().unset_preempt();
 
         OS_PENDING_SIGNALS.with(|s| {
             let n = s.get() & !(1_u64 << libc::SIGINT);

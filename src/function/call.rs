@@ -187,7 +187,7 @@ impl ObjectImpl {
     ) -> JSResult {
         debug_assert!(self.is_callable(), "must be callable object");
 
-        if ctx.poll_interrupts() {
+        if ctx.poll_preempt() {
             return Err(-1);
         }
 

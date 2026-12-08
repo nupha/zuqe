@@ -75,7 +75,7 @@ pub(crate) fn call_native_direct(
 
     // An interrupt is control flow, not an exception: the general path polls
     // before it calls, and so does this one.
-    if scope.poll_interrupts() {
+    if scope.poll_preempt() {
         return DirectCall::Interrupt;
     }
 

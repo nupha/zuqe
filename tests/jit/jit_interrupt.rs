@@ -111,17 +111,17 @@ fn run_with(
         );
     }
 
-    // The per-context interrupt counter starts at 0, so the very first poll
-    // would fire. Prime it with a handler that never fires, so the countdown
+    // The per-context preempt counter starts at 0, so the very first poll
+    // would fire. Prime it with a handler that never preempts, so the countdown
     // only starts inside the long run below.
-    ctx.rt_mut().set_interrupt_handler(|_| false);
+    ctx.rt_mut().set_preempt(10000, |_| false);
     eval(&mut ctx, &name, prime).expect("priming run");
     // Arm it: the countdown now expires inside the loop's back edge.
-    ctx.rt_mut().set_interrupt_handler(|_| true);
+    ctx.rt_mut().set_preempt(10000, |_| true);
     let res = eval(&mut ctx, &name, long_run);
     let outcome = describe(&mut ctx, res);
     let interrupted = ctx.rt_mut().take_interrupt().is_some();
-    ctx.rt_mut().unset_interrupt_handler();
+    ctx.rt_mut().unset_preempt();
 
     let res = eval(&mut ctx, &name, recover);
     let recovered = describe(&mut ctx, res);

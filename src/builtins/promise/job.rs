@@ -26,6 +26,21 @@ pub(crate) struct JobGcTrace2<A, B> {
     pub b: B,
 }
 
+/// GC roots of a job whose `convert` closure captured raw JS handles: the
+/// resolving functions plus whatever those handles name.
+pub(crate) struct JobGcTraceRoots {
+    pub rr: [JSValue; 2],
+    pub roots: Vec<JSValue>,
+}
+
+impl JobGcTrace for JobGcTraceRoots {
+    fn job_trace_values(&self, tr: &mut GcTraceCtx) {
+        for v in self.rr.iter().chain(self.roots.iter()) {
+            v.trace(tr);
+        }
+    }
+}
+
 impl<A, B> JobGcTrace for JobGcTrace2<A, B>
 where
     A: JobGcTrace,
