@@ -18,6 +18,7 @@ use crate::{
     error::JSResult,
     function::{CallContext, Callback, NativeFunction, js_function_set_properties},
     object::{JS_PROP_C_W_E, Object, ObjectImpl, PayloadPtr, Promise},
+    runtime::ParkState,
     value::JSValue,
 };
 
@@ -40,6 +41,16 @@ pub enum PromiseState {
     Pending,
     Fulfilled,
     Rejected,
+}
+
+/// Controls whether a waiting Promise keeps the event loop alive when it is not
+/// observed (`await` / `.then()`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromiseKeepAlive {
+    /// Keep the event loop alive while waiting, even when not observed.
+    Always,
+    /// Keep the event loop alive only while observed; allow idle exit when unobserved.
+    WhileObserved,
 }
 
 #[derive(Debug, GcTrace)]
@@ -109,16 +120,12 @@ impl PromisePayload {
     /// take pending reactions out, reset reactions list to empty.
     #[inline(always)]
     pub(super) fn take_reactions(&mut self) -> [Vec<PromiseReaction>; 2] {
-        std::mem::replace(
-            &mut self.reactions,
-            [WriteBarrierVec::new(), WriteBarrierVec::new()],
-        )
-        .map(WriteBarrierVec::into_vec)
+        std::mem::take(&mut self.reactions).map(WriteBarrierVec::into_vec)
     }
 
     /// Whether any reaction (then/catch/await) is attached. A promise with no
-    /// reactions is observed by nobody; `create_with_receiver_hold_when_awaited`
-    /// uses this to decide whether to keep the event loop alive.
+    /// reactions is observed by nobody; the `*_while_observed` constructors use
+    /// this to decide whether to keep the event loop alive.
     #[inline(always)]
     pub(crate) const fn has_reactions(&self) -> bool {
         !self.reactions[0].is_empty() || !self.reactions[1].is_empty()
@@ -144,11 +151,11 @@ pub(crate) struct SlotInner<D: Send> {
     /// Park state of the runtime that bound this slot to a polling job; set
     /// by `attach_wake` when the job is created. `Weak` so a slot outliving
     /// its runtime doesn't keep the parker thread alive.
-    wake: Mutex<Option<Weak<crate::runtime::ParkState>>>,
+    wake: Mutex<Option<Weak<ParkState>>>,
 }
 
 pub struct PromiseResultSlot<D: Send> {
-    data: Arc<SlotInner<D>>,
+    pub(crate) data: Arc<SlotInner<D>>,
 }
 
 impl<D: Send> Clone for PromiseResultSlot<D> {
@@ -183,13 +190,20 @@ impl<D: Send> Drop for PromiseResultSlot<D> {
 }
 
 impl<D: Send + 'static> PromiseResultSlot<D> {
-    pub fn new() -> Self {
-        Self {
+    /// Create a slot bound to `ctx`'s runtime park state.
+    ///
+    /// Binding is mandatory so a `commit()`/drop from any clone (typically an
+    /// IO thread) always wakes the parked event loop, with no extra attach step
+    /// to forget.
+    pub fn new(ctx: &ScopedContext) -> Self {
+        let slot = Self {
             data: Arc::new(SlotInner {
                 value: Mutex::new(None),
                 wake: Mutex::new(None),
             }),
-        }
+        };
+        slot.attach_wake(&ctx.rt().park);
+        slot
     }
 
     pub fn is_empty(&self) -> bool {
@@ -227,35 +241,9 @@ impl<D: Send + 'static> PromiseResultSlot<D> {
         self.data.value.lock().unwrap().take()
     }
 
-    /// Clone the strong reference to the backing storage.
-    ///
-    /// A job/fetcher that polls the slot should hold the returned strong
-    /// `Arc` for its whole lifetime: a value committed right before the
-    /// committers drop their references stays reachable, while
-    /// `Arc::strong_count() == 1` (only the poller holds a strong reference)
-    /// detects that all committers are gone and settles deterministically
-    /// instead of polling forever.
-    pub(crate) fn arc(&self) -> Arc<SlotInner<D>> {
-        self.data.clone()
-    }
-
-    /// Bind this slot to the runtime's park state: a `commit` from any clone
-    /// then wakes the parked event loop. Called when a polling job is created
-    /// for the slot (`Promise::create_with_result_slot`, async iterators).
-    pub(crate) fn attach_wake(&self, park: &Arc<crate::runtime::ParkState>) {
+    /// Bind this slot to the runtime's park state. Internal: `new(ctx)` does this.
+    fn attach_wake(&self, park: &Arc<crate::runtime::ParkState>) {
         *self.data.wake.lock().unwrap() = Some(Arc::downgrade(park));
-    }
-
-    /// Public wrapper: bind this slot to `ctx`'s runtime park so commits from
-    /// any clone (typically IO tasks) wake the parked event loop.
-    pub fn attach_runtime_wake(&self, ctx: &mut crate::ScopedContext) {
-        self.attach_wake(&ctx.rt_mut().park);
-    }
-}
-
-impl<D: Send + 'static> Default for PromiseResultSlot<D> {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -402,11 +390,15 @@ impl Promise {
     ///  - Some(value) - resolve promise with value.
     ///  - None - job need to be run again.
     ///  - Err(err) - reject promise with err.
+    ///
+    /// `keep_alive` controls whether a waiting (not-yet-settled) Promise keeps
+    /// the event loop alive when it is not observed (`await` / `.then()`).
     pub fn create_with_job(
         ctx: &mut ScopedContext,
+        keep_alive: PromiseKeepAlive,
         job: impl Fn(&mut ScopedContext) -> Result<Option<JSValue>, i32> + 'static,
     ) -> Result<Self, i32> {
-        Self::create_with_job_state(ctx, move |cx, _promise, rr| match job(cx) {
+        Self::create_with_job_inner(ctx, move |cx, promise, rr| match job(cx) {
             Ok(Some(v)) => {
                 rr[0].call(cx, JSValue::UNDEFINED, std::slice::from_ref(&v))?;
                 debug_assert_eq!(
@@ -422,7 +414,17 @@ impl Promise {
                     crate::Exception::No,
                     "[promise create_with_job] job returned Ok(None) but left exception behind"
                 );
-                Ok(JobState::Block)
+                let wait = match keep_alive {
+                    PromiseKeepAlive::Always => JobState::Block,
+                    PromiseKeepAlive::WhileObserved => {
+                        if promise.payload().has_reactions() {
+                            JobState::Block
+                        } else {
+                            JobState::Continue
+                        }
+                    }
+                };
+                Ok(wait)
             }
             Err(_) => {
                 let err_val = cx.take_exception().to_value(cx);
@@ -436,7 +438,7 @@ impl Promise {
     /// constructors: create the pending Promise, its \[resolve, reject\]
     /// functions, and queue `job` (which receives the promise and the resolving
     /// functions, and returns the `JobState` directly).
-    fn create_with_job_state(
+    fn create_with_job_inner(
         ctx: &mut ScopedContext,
         job: impl Fn(&mut ScopedContext, Promise, &[JSValue; 2]) -> Result<JobState, i32> + 'static,
     ) -> Result<Self, i32> {
@@ -459,6 +461,70 @@ impl Promise {
         Ok(promise)
     }
 
+    /// Create Promise driven by a [`PromiseResultSlot`].
+    ///
+    /// The slot can be used, typically from another thread, to submit a single
+    /// value of type `D` via [`PromiseResultSlot::commit`]. When the value is
+    /// taken, `convert` is called inside a JS context to turn it into a
+    /// `JSValue` and resolve the Promise.
+    ///
+    /// `keep_alive` controls whether a waiting (not-yet-settled) Promise keeps
+    /// the event loop alive when it is not observed (`await` / `.then()`).
+    pub fn create_with_result_slot<D: Send + 'static>(
+        ctx: &mut ScopedContext,
+        slot: PromiseResultSlot<D>,
+        keep_alive: PromiseKeepAlive,
+        convert: impl FnOnce(&mut ScopedContext, D) -> JSResult + 'static,
+    ) -> Result<Self, i32> {
+        if !slot.is_empty() {
+            return Err(ctx.throw_internal_error("promise result slot is not empty"));
+        }
+
+        // The job keeps a strong `Arc` for its whole lifetime, so a value
+        // committed right before the committers drop their references stays
+        // reachable. When it is still empty and `strong_count` is 1 (only the
+        // job holds a strong reference), all committers are gone without
+        // committing: warn in debug, then end the job to clean up.
+        let data = slot.data.clone();
+        let convert_slot = Rc::new(RefCell::new(Some(convert)));
+
+        Promise::create_with_job_inner(ctx, move |cx, promise, rr| {
+            let Some(value) = data.value.lock().unwrap().take() else {
+                if Arc::strong_count(&data) == 1 {
+                    #[cfg(debug_assertions)]
+                    eprintln!("[promise result slot] dropped without commit");
+                    // All committers dropped without committing: stop polling and
+                    // drop captured refs to avoid a dangling/leaking job.
+                    return Ok(JobState::Done);
+                }
+                let wait = match keep_alive {
+                    PromiseKeepAlive::Always => JobState::Block,
+                    PromiseKeepAlive::WhileObserved => {
+                        if promise.payload().has_reactions() {
+                            JobState::Block
+                        } else {
+                            JobState::Continue
+                        }
+                    }
+                };
+                return Ok(wait);
+            };
+
+            if let Some(conv) = convert_slot.borrow_mut().take() {
+                let v = conv(cx, value)?;
+                rr[0].call(cx, JSValue::UNDEFINED, std::slice::from_ref(&v))?;
+                Ok(JobState::Done)
+            } else {
+                #[cfg(debug_assertions)]
+                unreachable!("slot value already handled");
+                #[cfg(not(debug_assertions))]
+                {
+                    Err(cx.throw_internal_error("slot value already handled"))
+                }
+            }
+        })
+    }
+
     /// Create Promise driven by a `Receiver`-backed channel.
     ///
     /// The returned Promise is resolved or rejected according to values
@@ -467,33 +533,44 @@ impl Promise {
     /// outcome is used to resolve or reject the Promise. If the channel is
     /// disconnected before a value is received, the Promise is rejected
     /// with an internal error.
+    ///
+    /// `keep_alive` controls whether a waiting (not-yet-settled) Promise keeps
+    /// the event loop alive when it is not observed (`await` / `.then()`).
     #[cfg(feature = "crossbeam_channel")]
     pub fn create_with_receiver<D: Send + 'static>(
         ctx: &mut ScopedContext,
         rx: WakeReceiver<D>,
+        keep_alive: PromiseKeepAlive,
         convert: impl FnOnce(&mut ScopedContext, D) -> JSResult + 'static,
     ) -> Result<Self, i32> {
         let convert_slot = Rc::new(RefCell::new(Some(convert)));
 
-        let promise = Promise::create_with_job(ctx, move |cx| -> Result<Option<JSValue>, i32> {
-            match rx.try_recv() {
-                Ok(data) => {
-                    let mut slot = convert_slot.borrow_mut();
-                    if let Some(conv) = slot.take() {
-                        let v = conv(cx, data)?;
-                        Ok(Some(v))
-                    } else {
-                        Err(cx.throw_internal_error("result already handled"))
-                    }
-                }
-                Err(TryRecvError::Empty) => Ok(None),
-                Err(TryRecvError::Disconnected) => {
-                    Err(cx.throw_internal_error("channel disconnected"))
+        Self::create_with_job_inner(ctx, move |cx, promise, rr| match rx.try_recv() {
+            Ok(data) => {
+                let mut slot = convert_slot.borrow_mut();
+                if let Some(conv) = slot.take() {
+                    let v = conv(cx, data)?;
+                    rr[0].call(cx, JSValue::UNDEFINED, std::slice::from_ref(&v))?;
+                    Ok(JobState::Done)
+                } else {
+                    Err(cx.throw_internal_error("result already handled"))
                 }
             }
-        })?;
-
-        Ok(promise)
+            Err(TryRecvError::Empty) => {
+                let wait = match keep_alive {
+                    PromiseKeepAlive::Always => JobState::Block,
+                    PromiseKeepAlive::WhileObserved => {
+                        if promise.payload().has_reactions() {
+                            JobState::Block
+                        } else {
+                            JobState::Continue
+                        }
+                    }
+                };
+                Ok(wait)
+            }
+            Err(TryRecvError::Disconnected) => Err(cx.throw_internal_error("channel disconnected")),
+        })
     }
 
     /// Create Promise driven by an internal bounded channel.
@@ -506,119 +583,18 @@ impl Promise {
     /// to turn it into a `JSValue` and resolve the Promise. If the channel is
     /// disconnected before a value is sent, the Promise is rejected with an
     /// internal error.
+    ///
+    /// `keep_alive` controls whether a waiting (not-yet-settled) Promise keeps
+    /// the event loop alive when it is not observed (`await` / `.then()`).
     #[cfg(feature = "crossbeam_channel")]
     pub fn create_with_channel<D: Send + 'static>(
         ctx: &mut ScopedContext,
+        keep_alive: PromiseKeepAlive,
         convert: impl FnOnce(&mut ScopedContext, D) -> JSResult + 'static,
     ) -> Result<(Self, crate::WakeSender<D>), i32> {
         let (tx, rx) = ctx.make_channel(1);
-        let promise = Promise::create_with_receiver(ctx, rx, convert)?;
+        let promise = Promise::create_with_receiver(ctx, rx, keep_alive, convert)?;
         Ok((promise, tx))
-    }
-
-    /// Create Promise driven by a `Receiver`-backed channel, keeping the event
-    /// loop alive only while the Promise is observed (awaited or `.then`-ed).
-    /// An unobserved (fire-and-forget) promise must not block the process from
-    /// exiting — used by `Aike.spawn` so an unawaited child does not keep aike
-    /// alive, while an awaited child still does.
-    #[cfg(feature = "crossbeam_channel")]
-    pub fn create_with_receiver_hold_when_awaited<D: Send + 'static>(
-        ctx: &mut ScopedContext,
-        rx: WakeReceiver<D>,
-        convert: impl FnOnce(&mut ScopedContext, D) -> JSResult + 'static,
-    ) -> Result<Self, i32> {
-        let convert_slot = Rc::new(RefCell::new(Some(convert)));
-
-        Self::create_with_job_state(ctx, move |cx, promise, rr| match rx.try_recv() {
-            Ok(data) => {
-                let mut slot = convert_slot.borrow_mut();
-                if let Some(conv) = slot.take() {
-                    let v = conv(cx, data)?;
-                    rr[0].call(cx, JSValue::UNDEFINED, std::slice::from_ref(&v))?;
-                    Ok(JobState::Done)
-                } else {
-                    Err(cx.throw_internal_error("result already handled"))
-                }
-            }
-            Err(TryRecvError::Empty) => {
-                // Hold the loop only while the promise is observed; a
-                // fire-and-forget promise must not keep the process alive.
-                if promise.payload().has_reactions() {
-                    Ok(JobState::Block)
-                } else {
-                    Ok(JobState::Continue)
-                }
-            }
-            Err(TryRecvError::Disconnected) => Err(cx.throw_internal_error("channel disconnected")),
-        })
-    }
-
-    /// Create Promise driven by an internal bounded channel, keeping the event
-    /// loop alive only while the Promise is observed. See
-    /// [`Promise::create_with_receiver_hold_when_awaited`]. The returned
-    /// [`crate::WakeSender`] wakes the parked loop on send and on drop.
-    #[cfg(feature = "crossbeam_channel")]
-    pub fn create_with_channel_hold_when_awaited<D: Send + 'static>(
-        ctx: &mut ScopedContext,
-        convert: impl FnOnce(&mut ScopedContext, D) -> JSResult + 'static,
-    ) -> Result<(Self, crate::WakeSender<D>), i32> {
-        let (tx, rx) = ctx.make_channel(1);
-        let promise = Promise::create_with_receiver_hold_when_awaited(ctx, rx, convert)?;
-        Ok((promise, tx))
-    }
-
-    /// Create Promise driven by a [`PromiseResultSlot`].
-    ///
-    /// Returns a pair of `(Promise, PromiseResultSlot<D>)`. The slot can be used,
-    /// typically from another thread, to submit a single value of type `D`
-    /// via [`PromiseResultSlot::commit`]. When the value is taken, `convert` is called
-    /// inside a JS context to turn it into a `JSValue` and resolve the Promise.
-    pub fn create_with_result_slot<D: Send + 'static>(
-        ctx: &mut ScopedContext,
-        data_slot: PromiseResultSlot<D>,
-        convert: impl FnOnce(&mut ScopedContext, D) -> JSResult + 'static,
-    ) -> Result<Self, i32> {
-        if !data_slot.is_empty() {
-            return Err(ctx.throw_internal_error("promise data slot is not empty"));
-        }
-
-        // The job keeps a strong `Arc` for its whole lifetime, so a value
-        // committed right before the committers drop their references stays
-        // reachable. When it is still empty and `strong_count` is 1 (only the
-        // job holds a strong reference), all committers are gone without
-        // committing, so settle deterministically instead of polling forever.
-        let data = data_slot.arc();
-        // Commits from any slot clone (typically on IO threads) wake the
-        // parked event loop so this polling job runs promptly.
-        data_slot.attach_wake(&ctx.rt_mut().park);
-        let convert_slot = Rc::new(RefCell::new(Some(convert)));
-
-        Promise::create_with_job(ctx, move |cx| -> Result<Option<JSValue>, i32> {
-            let Some(data) = data.value.lock().unwrap().take() else {
-                if Arc::strong_count(&data) == 1 {
-                    // Here: slot empty and `strong_count == 1` (only the job holds
-                    // a strong ref), i.e. all committers dropped without committing.
-                    // Debug panics immediately; release rejects instead of hanging.
-                    debug_assert!(false, "[promise result slot] dropped without commit");
-                    return Err(
-                        cx.throw_internal_error("promise result slot dropped without commit")
-                    );
-                }
-                return Ok(None);
-            };
-
-            if let Some(conv) = convert_slot.borrow_mut().take() {
-                let v = conv(cx, data)?;
-                Ok(Some(v))
-            } else {
-                #[cfg(debug_assertions)]
-                unreachable!("slot value already handled");
-                #[cfg(not(debug_assertions))]
-                {
-                    Err(cx.throw_internal_error("slot value already handled"))
-                }
-            }
-        })
     }
 
     /// Create \[resolve, reject\] resolving functions pair for `self` promise object.

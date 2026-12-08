@@ -287,16 +287,13 @@ impl AsyncIterableIterator {
     /// Note: the `convert` closure is running in js thread
     pub fn create_with_result_slot<D: Send + 'static>(
         ctx: &mut ScopedContext,
-        data_slot: PromiseResultSlot<D>,
+        slot: PromiseResultSlot<D>,
         convert: impl Fn(&mut ScopedContext, D) -> Result<Option<JSValue>, i32> + 'static,
     ) -> Result<Self, i32> {
-        // Commits from any slot clone (typically on IO threads) wake the
-        // parked event loop so the fetcher polls promptly.
-        data_slot.attach_wake(&ctx.rt_mut().park);
         Self::create(
             ctx,
             SlotFetcher {
-                data: data_slot.arc(),
+                data: slot.data.clone(),
                 convert: Box::new(convert),
             },
         )
@@ -359,18 +356,26 @@ fn js_async_iterator_next(ctx: &mut ScopedContext, cc: CallContext) -> JSResult 
     // cancel is still settling resolves before this next() — matching the
     // spec's "next() resolves after return() resolves" ordering.
     if ait.completed() {
-        let promise = Promise::create_with_job(ctx, move |cx| {
-            let result = make_iterator_next_result(cx, JSValue::UNDEFINED, true)?;
-            Ok(Some(result))
-        })?;
+        let promise = Promise::create_with_job(
+            ctx,
+            crate::builtins::promise::PromiseKeepAlive::Always,
+            move |cx| {
+                let result = make_iterator_next_result(cx, JSValue::UNDEFINED, true)?;
+                Ok(Some(result))
+            },
+        )?;
         return Ok(promise.into());
     }
 
     let Some(fetcher) = ait.fetcher.clone() else {
-        let promise = Promise::create_with_job(ctx, move |cx| {
-            let result = make_iterator_next_result(cx, JSValue::UNDEFINED, true)?;
-            Ok(Some(result))
-        })?;
+        let promise = Promise::create_with_job(
+            ctx,
+            crate::builtins::promise::PromiseKeepAlive::Always,
+            move |cx| {
+                let result = make_iterator_next_result(cx, JSValue::UNDEFINED, true)?;
+                Ok(Some(result))
+            },
+        )?;
         return Ok(promise.into());
     };
 
@@ -384,25 +389,29 @@ fn js_async_iterator_next(ctx: &mut ScopedContext, cc: CallContext) -> JSResult 
             Promise::from_resolve_value(ctx, result).map(JSValue::from)
         }
         Ok(IterFetchStatus::Wait) => {
-            let promise = Promise::create_with_job(ctx, move |cx| {
-                fetcher.try_fetch(cx).and_then(|s| {
-                    let ret = match s {
-                        IterFetchStatus::Value(value) => {
-                            make_iterator_next_result(cx, value, false).map(Some)
-                        }
-                        IterFetchStatus::Done => {
-                            make_iterator_next_result(cx, JSValue::UNDEFINED, true).map(Some)
-                        }
-                        IterFetchStatus::Wait => Ok(None),
-                    };
-                    debug_assert_eq!(
-                        cx.rt().exception(),
-                        crate::Exception::No,
-                        "[async_iter next] try_fetch succeeded but left exception behind"
-                    );
-                    ret
-                })
-            })?;
+            let promise = Promise::create_with_job(
+                ctx,
+                crate::builtins::promise::PromiseKeepAlive::Always,
+                move |cx| {
+                    fetcher.try_fetch(cx).and_then(|s| {
+                        let ret = match s {
+                            IterFetchStatus::Value(value) => {
+                                make_iterator_next_result(cx, value, false).map(Some)
+                            }
+                            IterFetchStatus::Done => {
+                                make_iterator_next_result(cx, JSValue::UNDEFINED, true).map(Some)
+                            }
+                            IterFetchStatus::Wait => Ok(None),
+                        };
+                        debug_assert_eq!(
+                            cx.rt().exception(),
+                            crate::Exception::No,
+                            "[async_iter next] try_fetch succeeded but left exception behind"
+                        );
+                        ret
+                    })
+                },
+            )?;
 
             Ok(promise.into())
         }

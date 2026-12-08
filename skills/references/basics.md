@@ -226,6 +226,15 @@ rt.set_thread_stack_limit(512 << 10);       // C stack recursion limit; 0 = auto
 JIT setup, attachment, tiers, thresholds, metrics, and compile timing are in
 [Tiered JIT Usage](jit.md).
 
+## 7.1 Event loop, timers, and parking
+
+The default async host drives the loop with `run_async()` / `eval_wait()`. When
+a polling job is waiting on time (a timer) it reports a deadline with
+`ScopedContext::set_poll_hint(at)` and returns `JobState::Block`; the host must
+install `RuntimeImpl::set_deadline_waker(...)` so that deadline actually wakes
+the parked loop. External work wakes via `WakeHandle::wake()`. See
+[Event Loop, Park, and Deadlines](event-loop.md).
+
 ## 8. Module loading hooks
 
 Module sources are host policy:

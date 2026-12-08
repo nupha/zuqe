@@ -89,6 +89,9 @@
       may use `EvalName::Name`.
 - [ ] Promise results use `Promise::try_from` and `into_future`, driven with
       `run_async` or `eval_wait`.
+- [ ] Async hosts that use timers/deadlines install `set_deadline_waker` before
+      running scripts, and external producers wake with `WakeHandle::wake()`.
+      See [Event Loop, Park, and Deadlines](event-loop.md).
 - [ ] Temporary values use `with_new_scope`. Root-scope values use
       `remove_local` when no longer needed.
 - [ ] `set_vm_stack_arena` errors are handled. `set_vm_stack_limit >= arena`.
@@ -103,7 +106,7 @@
       `compile_module` gets the correct URL.
 - [ ] Promise channel/slot `convert` runs on the JS thread. Cross-thread data is
       plain Rust data with no GC handles.
-- [ ] Unobserved Promises use `*_hold_when_awaited` when they must **not**
+- [ ] Unobserved Promises use a `*_while_observed` variant when they must **not**
       keep the process alive; the plain variants keep the loop parked while the
       job waits.
 

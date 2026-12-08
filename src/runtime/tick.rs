@@ -387,10 +387,13 @@ mod tests {
         let mut ctx = rt.create_context(ScopedContext::ECMA_CONTEXT_SETUP)?;
 
         let promise = ctx.with_root_scope(|mut cx| {
-            let slot = PromiseResultSlot::new();
-            let p = Promise::create_with_result_slot(&mut cx, slot.clone(), |_, v: i32| {
-                Ok(JSValue::from(v))
-            })?;
+            let slot = PromiseResultSlot::new(&cx);
+            let p = Promise::create_with_result_slot(
+                &mut cx,
+                slot.clone(),
+                crate::builtins::promise::PromiseKeepAlive::Always,
+                |_, v: i32| Ok(JSValue::from(v)),
+            )?;
             // 复现竞态：commit 后立刻 drop，job 尚未开始轮询。
             slot.commit(42).unwrap();
             drop(slot);
@@ -417,10 +420,13 @@ mod tests {
             .unwrap();
 
         let _ = ctx.with_root_scope(|mut cx| {
-            let slot = PromiseResultSlot::new();
-            let p = Promise::create_with_result_slot(&mut cx, slot.clone(), |_, v: i32| {
-                Ok(JSValue::from(v))
-            })
+            let slot = PromiseResultSlot::new(&cx);
+            let p = Promise::create_with_result_slot(
+                &mut cx,
+                slot.clone(),
+                crate::builtins::promise::PromiseKeepAlive::Always,
+                |_, v: i32| Ok(JSValue::from(v)),
+            )
             .unwrap();
             drop(slot);
             p
@@ -437,10 +443,13 @@ mod tests {
         let mut ctx = rt.create_context(ScopedContext::ECMA_CONTEXT_SETUP)?;
 
         let promise = ctx.with_root_scope(|mut cx| {
-            let slot = PromiseResultSlot::new();
-            let p = Promise::create_with_result_slot(&mut cx, slot.clone(), |_, v: i32| {
-                Ok(JSValue::from(v))
-            })?;
+            let slot = PromiseResultSlot::new(&cx);
+            let p = Promise::create_with_result_slot(
+                &mut cx,
+                slot.clone(),
+                crate::builtins::promise::PromiseKeepAlive::Always,
+                |_, v: i32| Ok(JSValue::from(v)),
+            )?;
             drop(slot);
             Ok::<Promise, i32>(p)
         })?;

@@ -629,7 +629,7 @@ pub fn js_atomics_wait(ctx: &mut ScopedContext, cc: CallContext) -> JSResult {
     } else {
         cc.arg(3).to_number(ctx)?.to_f64()
     };
-    let mut timeout_ns: i64 = if timeout.is_nan() {
+    let timeout_ns: i64 = if timeout.is_nan() {
         // Per spec: "If q is NaN, let t be +∞".
         i64::MAX
     } else if timeout < 0.0 {
@@ -821,8 +821,13 @@ pub fn js_atomics_wait_async(ctx: &mut ScopedContext, cc: CallContext) -> JSResu
         (q.max(0.0) * 1e6) as i64
     };
 
-    let slot = PromiseResultSlot::<&'static str>::new();
-    let promise = Promise::create_with_result_slot(ctx, slot.clone(), str_val)?;
+    let slot = PromiseResultSlot::<&'static str>::new(ctx);
+    let promise = Promise::create_with_result_slot(
+        ctx,
+        slot.clone(),
+        crate::builtins::promise::PromiseKeepAlive::Always,
+        str_val,
+    )?;
 
     let worker_key = key;
     let worker_waiter = waiter.clone();
