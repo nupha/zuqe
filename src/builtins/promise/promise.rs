@@ -25,7 +25,7 @@ use crate::{
 #[cfg(feature = "crossbeam_channel")]
 use crate::{TryRecvError, WakeReceiver};
 
-use super::{JobGcTrace2, JobGcTraceRoots, PromiseReaction, PromiseResolvePayload};
+use super::{JobGcTraceValues, PromiseReaction, PromiseResolvePayload};
 
 pub type JSHostPromiseRejectionTracker = fn(
     ctx: &mut ContextImpl,
@@ -51,6 +51,20 @@ pub enum PromiseKeepAlive {
     Always,
     /// Keep the event loop alive only while observed; allow idle exit when unobserved.
     WhileObserved,
+}
+
+/// One poll's outcome for a job-driven Promise.
+///
+/// Unlike `Result<Option<JSValue>, i32>`, the reject value travels as a value
+/// rather than as a thrown exception, so it survives being produced on one tick
+/// and delivered on the next.
+pub enum PromisePoll {
+    /// Fulfil the Promise.
+    Fulfil(JSValue),
+    /// Nothing yet; poll again.
+    Pending,
+    /// Reject the Promise with this value.
+    Reject(JSValue),
 }
 
 #[derive(Debug, GcTrace)]
@@ -91,7 +105,7 @@ impl PromisePayload {
     }
 
     #[inline(always)]
-    pub fn result(&self) -> JSValue {
+    pub const fn result(&self) -> JSValue {
         self.result.get()
     }
 
@@ -325,9 +339,8 @@ impl Promise {
             .0,
         );
 
-        let rr = promise.create_resolving_functions(ctx)?;
-
         // call executor function with (resolve, reject) arguments
+        let rr = promise.make_resolving_functions(ctx)?;
         if executor.call(ctx, JSValue::UNDEFINED, &rr).is_err() {
             let err_val = ctx.take_exception().to_value(ctx);
             rr[1].call(ctx, JSValue::UNDEFINED, std::slice::from_ref(&err_val))?;
@@ -411,22 +424,51 @@ impl Promise {
         keep_alive: PromiseKeepAlive,
         job: impl Fn(&mut ScopedContext) -> Result<Option<JSValue>, i32> + 'static,
     ) -> Result<Self, i32> {
-        Self::create_with_job_inner(ctx, move |cx, promise, rr| match job(cx) {
-            Ok(Some(v)) => {
+        Self::create_with_job_roots(ctx, keep_alive, Vec::new(), job)
+    }
+
+    /// [`create_with_job`](Self::create_with_job) with extra GC roots.
+    ///
+    /// `roots` are JS values the `job` closure captured as raw handles (a
+    /// callback it will call, say). Nothing else references them once the
+    /// creating call returns, so the engine marks them on every collection for
+    /// as long as the job lives.
+    pub fn create_with_job_roots(
+        ctx: &mut ScopedContext,
+        keep_alive: PromiseKeepAlive,
+        roots: Vec<JSValue>,
+        job: impl Fn(&mut ScopedContext) -> Result<Option<JSValue>, i32> + 'static,
+    ) -> Result<Self, i32> {
+        Self::create_with_job_poll(ctx, roots, keep_alive, move |cx| match job(cx) {
+            Ok(Some(v)) => Ok(PromisePoll::Fulfil(v)),
+            Ok(None) => Ok(PromisePoll::Pending),
+            // A `?`-style failure keeps its old meaning: the pending exception
+            // becomes the rejection reason.
+            Err(code) => Err(code),
+        })
+    }
+
+    /// Poll-driven constructor whose job reports all three outcomes directly:
+    /// a value to fulfil, "nothing yet", or a value to **reject** with.
+    ///
+    /// The reject value travels as a value rather than as a thrown exception,
+    /// so a poll that produced it on an earlier tick cannot lose it to a
+    /// collection between the two steps.
+    pub fn create_with_job_poll<J>(
+        ctx: &mut ScopedContext,
+        roots: Vec<JSValue>,
+        keep_alive: PromiseKeepAlive,
+        job: J,
+    ) -> Result<Self, i32>
+    where
+        J: Fn(&mut ScopedContext) -> Result<PromisePoll, i32> + 'static,
+    {
+        Self::create_with_job_inner(ctx, roots, move |cx, promise, rr| match job(cx) {
+            Ok(PromisePoll::Fulfil(v)) => {
                 rr[0].call(cx, JSValue::UNDEFINED, std::slice::from_ref(&v))?;
-                debug_assert_eq!(
-                    cx.rt().exception(),
-                    crate::Exception::No,
-                    "[promise create_with_job] resolve() left exception behind"
-                );
                 Ok(JobState::Done)
             }
-            Ok(None) => {
-                debug_assert_eq!(
-                    cx.rt().exception(),
-                    crate::Exception::No,
-                    "[promise create_with_job] job returned Ok(None) but left exception behind"
-                );
+            Ok(PromisePoll::Pending) => {
                 let wait = match keep_alive {
                     PromiseKeepAlive::Always => JobState::Block,
                     PromiseKeepAlive::WhileObserved => {
@@ -439,10 +481,13 @@ impl Promise {
                 };
                 Ok(wait)
             }
-            Err(_) => {
-                let err_val = cx.take_exception().to_value(cx);
-                rr[1].call(cx, JSValue::UNDEFINED, std::slice::from_ref(&err_val))?;
+            Ok(PromisePoll::Reject(v)) => {
+                rr[1].call(cx, JSValue::UNDEFINED, std::slice::from_ref(&v))?;
                 Ok(JobState::Done)
+            }
+            Err(code) => {
+                // Settlement still happens in `create_with_job_inner`.
+                Err(code)
             }
         })
     }
@@ -451,18 +496,13 @@ impl Promise {
     /// constructors: create the pending Promise, its \[resolve, reject\]
     /// functions, and queue `job` (which receives the promise and the resolving
     /// functions, and returns the `JobState` directly).
+    ///
+    /// An `Err` from `job` rejects the Promise with the pending exception. The
+    /// event loop drops a job that returned an error without re-queueing it, so
+    /// without this a constructor that used `?` on a failure path would leave
+    /// its Promise pending forever. Settling here makes "return `Err` after
+    /// throwing" mean "reject", which is what every caller already assumes.
     fn create_with_job_inner(
-        ctx: &mut ScopedContext,
-        job: impl Fn(&mut ScopedContext, Promise, &[JSValue; 2]) -> Result<JobState, i32> + 'static,
-    ) -> Result<Self, i32> {
-        Self::create_with_job_inner_roots(ctx, Vec::new(), job)
-    }
-
-    /// [`create_with_job_inner`](Self::create_with_job_inner) with extra GC
-    /// roots: JS values `convert` will use on a later tick (a callback it was
-    /// built from, say) that nothing else keeps alive. They are marked on every
-    /// GC cycle for as long as the job lives.
-    fn create_with_job_inner_roots(
         ctx: &mut ScopedContext,
         roots: Vec<JSValue>,
         job: impl Fn(&mut ScopedContext, Promise, &[JSValue; 2]) -> Result<JobState, i32> + 'static,
@@ -475,10 +515,24 @@ impl Promise {
             .0,
         );
 
-        let rr = promise.create_resolving_functions(ctx)?;
+        let rr = promise.make_resolving_functions(ctx)?;
         ctx.queue_job(
-            move |cx| job(cx, promise, &rr),
-            JobGcTraceRoots { rr, roots },
+            move |cx| match job(cx, promise, &rr) {
+                Ok(state) => Ok(state),
+                Err(_) => {
+                    // The job failed. Reject a still-pending Promise with the
+                    // pending exception, then report a normal completion: the
+                    // Promise that owned this job is settled, and a job that
+                    // returns `Err` is dropped by the loop without settling
+                    // anything (see promise.md §3.1).
+                    if promise.state() == PromiseState::Pending {
+                        let reason = cx.take_exception().to_value(cx);
+                        let _ = rr[1].call(cx, JSValue::UNDEFINED, std::slice::from_ref(&reason));
+                    }
+                    Ok(JobState::Done)
+                }
+            },
+            JobGcTraceValues { rr, roots },
         );
 
         ctx.rt_mut().gc_pending_promises.push(promise);
@@ -495,20 +549,21 @@ impl Promise {
     ///
     /// `keep_alive` controls whether a waiting (not-yet-settled) Promise keeps
     /// the event loop alive when it is not observed (`await` / `.then()`).
+    #[inline(always)]
     pub fn create_with_result_slot<D: Send + 'static>(
         ctx: &mut ScopedContext,
         slot: PromiseResultSlot<D>,
         keep_alive: PromiseKeepAlive,
         convert: impl FnOnce(&mut ScopedContext, D) -> JSResult + 'static,
     ) -> Result<Self, i32> {
-        Self::create_with_result_slot_roots(ctx, slot, keep_alive, Vec::new(), convert)
+        Self::create_with_result_slot_inner(ctx, slot, keep_alive, Vec::new(), convert)
     }
 
     /// [`create_with_result_slot`](Self::create_with_result_slot) with extra GC
     /// roots, for a `convert` built from raw JS handles: they stay reachable
     /// while the job waits, so a collection between install and commit cannot
     /// free them.
-    pub fn create_with_result_slot_roots<D: Send + 'static>(
+    pub(crate) fn create_with_result_slot_inner<D: Send + 'static>(
         ctx: &mut ScopedContext,
         slot: PromiseResultSlot<D>,
         keep_alive: PromiseKeepAlive,
@@ -526,18 +581,17 @@ impl Promise {
         let data = slot.data.clone();
         let convert_slot = Rc::new(RefCell::new(Some(convert)));
 
-        Promise::create_with_job_inner_roots(ctx, roots, move |cx, promise, rr| {
+        Promise::create_with_job_inner(ctx, roots, move |cx, promise, rr| {
             let Some(value) = data.value.lock().unwrap().take() else {
                 if Arc::strong_count(&data) == 1 {
                     #[cfg(debug_assertions)]
                     debug_assert!(false, "[promise result slot] dropped without commit");
                     // All committers dropped without committing, so no value can
-                    // ever arrive: reject instead of leaving the caller pending
-                    // forever. Ends the job either way.
-                    let _ = cx.throw_internal_error("promise result slot dropped without commit");
-                    let reason = cx.take_exception().to_value(cx);
-                    rr[1].call(cx, JSValue::UNDEFINED, std::slice::from_ref(&reason))?;
-                    return Ok(JobState::Done);
+                    // ever arrive. `create_with_job_inner` rejects the still-pending
+                    // Promise with this exception.
+                    return Err(
+                        cx.throw_internal_error("promise result slot dropped without commit")
+                    );
                 }
                 let wait = match keep_alive {
                     PromiseKeepAlive::Always => JobState::Block,
@@ -553,18 +607,10 @@ impl Promise {
             };
 
             if let Some(conv) = convert_slot.borrow_mut().take() {
-                match conv(cx, value) {
-                    Ok(v) => {
-                        rr[0].call(cx, JSValue::UNDEFINED, std::slice::from_ref(&v))?;
-                    }
-                    // A failed conversion must reject, not escape the job: an
-                    // `Err` out of the job drops it without settling, leaving
-                    // the caller's Promise pending forever.
-                    Err(_) => {
-                        let reason = cx.take_exception().to_value(cx);
-                        rr[1].call(cx, JSValue::UNDEFINED, std::slice::from_ref(&reason))?;
-                    }
-                }
+                // A failed conversion returns `Err`; `create_with_job_inner`
+                // rejects the still-pending Promise with the pending exception.
+                let v = conv(cx, value)?;
+                rr[0].call(cx, JSValue::UNDEFINED, std::slice::from_ref(&v))?;
                 Ok(JobState::Done)
             } else {
                 #[cfg(debug_assertions)]
@@ -597,31 +643,40 @@ impl Promise {
     ) -> Result<Self, i32> {
         let convert_slot = Rc::new(RefCell::new(Some(convert)));
 
-        Self::create_with_job_inner(ctx, move |cx, promise, rr| match rx.try_recv() {
-            Ok(data) => {
-                let mut slot = convert_slot.borrow_mut();
-                if let Some(conv) = slot.take() {
-                    let v = conv(cx, data)?;
-                    rr[0].call(cx, JSValue::UNDEFINED, std::slice::from_ref(&v))?;
-                    Ok(JobState::Done)
-                } else {
-                    Err(cx.throw_internal_error("result already handled"))
+        Self::create_with_job_inner(ctx, Vec::new(), move |cx, promise, rr| {
+            match rx.try_recv() {
+                Ok(data) => {
+                    let mut slot = convert_slot.borrow_mut();
+                    if let Some(conv) = slot.take() {
+                        // A failed conversion returns `Err`; `create_with_job_inner`
+                        // rejects a still-pending Promise with the pending
+                        // exception, so the caller always settles.
+                        let v = conv(cx, data)?;
+                        rr[0].call(cx, JSValue::UNDEFINED, std::slice::from_ref(&v))?;
+                        Ok(JobState::Done)
+                    } else {
+                        Err(cx.throw_internal_error("result already handled"))
+                    }
+                }
+                Err(TryRecvError::Empty) => {
+                    let wait = match keep_alive {
+                        PromiseKeepAlive::Always => JobState::Block,
+                        PromiseKeepAlive::WhileObserved => {
+                            if promise.payload().has_reactions() {
+                                JobState::Block
+                            } else {
+                                JobState::Continue
+                            }
+                        }
+                    };
+                    Ok(wait)
+                }
+                Err(TryRecvError::Disconnected) => {
+                    // The producer vanished without a value; `create_with_job_inner`
+                    // rejects the still-pending Promise with this exception.
+                    Err(cx.throw_internal_error("channel disconnected"))
                 }
             }
-            Err(TryRecvError::Empty) => {
-                let wait = match keep_alive {
-                    PromiseKeepAlive::Always => JobState::Block,
-                    PromiseKeepAlive::WhileObserved => {
-                        if promise.payload().has_reactions() {
-                            JobState::Block
-                        } else {
-                            JobState::Continue
-                        }
-                    }
-                };
-                Ok(wait)
-            }
-            Err(TryRecvError::Disconnected) => Err(cx.throw_internal_error("channel disconnected")),
         })
     }
 
@@ -652,7 +707,7 @@ impl Promise {
     /// Create \[resolve, reject\] resolving functions pair for `self` promise object.
     ///
     /// Resolving functions hold reference to Promise.
-    pub(super) fn create_resolving_functions(
+    pub(super) fn make_resolving_functions(
         &self,
         ctx: &mut ScopedContext,
     ) -> Result<[JSValue; 2], i32> {

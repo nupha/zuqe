@@ -30,8 +30,8 @@ use zuqe_zapi::ffi::{
     ZQ_VALUE_TYPE_FUNCTION, ZQ_VALUE_TYPE_NULL, ZQ_VALUE_TYPE_NUMBER, ZQ_VALUE_TYPE_OBJECT,
     ZQ_VALUE_TYPE_STRING, ZQ_VALUE_TYPE_SYMBOL, ZQ_VALUE_TYPE_UNDEFINED, ZqApi, ZqBodyFn,
     ZqCallInfoS, ZqClassDef, ZqDropFn, ZqFieldDef, ZqGcTraceCtxS, ZqGcTraceFn, ZqJobRunFn,
-    ZqJobTraceFn, ZqMemberDef, ZqPromiseCapabilityS, ZqPropertyDescriptorS, ZqRawCtx, ZqRawValue,
-    ZqResultSlotS, ZqRuntime, ZqWakeHandleS,
+    ZqMemberDef, ZqPromiseCapabilityS, ZqPromiseConvertFn, ZqPromisePollFn, ZqPropertyDescriptorS,
+    ZqRawCtx, ZqRawValue, ZqResultSlotS, ZqRuntime, ZqWakeHandleS,
 };
 
 /// The oldest extension ABI this host still loads.
@@ -1184,19 +1184,17 @@ unsafe extern "C" fn zapi_gc_set_trace_func(
     0
 }
 
-/// Extension-side job callbacks: see `ZqJobRunFn` / `ZqJobTraceFn` in ffi.
-/// GC node for a queued job: forwards tracing to the extension so JS values
-/// held inside `data` stay reachable across collections.
+/// GC node for a queued job. The engine owns the handles, so they stay valid
+/// for the job's whole lifetime and are marked on every collection — an
+/// extension never writes a trace function for its own job.
 struct ZqJobNode {
-    trace: Option<ZqJobTraceFn>,
-    data: *mut c_void,
+    roots: Vec<JSValue>,
 }
 
 impl crate::microtask::JobGcTrace for ZqJobNode {
     fn job_trace_values(&self, gcx: &mut gc_lite::GcTraceCtx) {
-        if let Some(f) = self.trace {
-            let tc: &mut ZqGcTraceCtxS = unsafe { std::mem::transmute(gcx) };
-            unsafe { f(self.data, tc) };
+        for root in &self.roots {
+            root.trace(gcx);
         }
     }
 }
@@ -1381,11 +1379,7 @@ unsafe extern "C" fn zapi_result_slot_take(slot: *mut ZqResultSlotS, out: *mut *
 }
 
 struct ZapiConvertData {
-    convert: unsafe extern "C" fn(
-        env: ZqRawCtx,
-        convert_data: *mut c_void,
-        payload: *mut c_void,
-    ) -> ZqRawValue,
+    convert: ZqPromiseConvertFn,
     drop_convert_data: ZqDropFn,
     data: *mut c_void,
 }
@@ -1396,15 +1390,11 @@ impl Drop for ZapiConvertData {
     }
 }
 
-unsafe extern "C" fn zapi_create_promise_with_result_slot(
+unsafe extern "C" fn zapi_create_promise_with_result(
     env: ZqRawCtx,
-    slot: *mut ZqResultSlotS,
     keep_alive: i32,
-    convert: unsafe extern "C" fn(
-        env: ZqRawCtx,
-        convert_data: *mut c_void,
-        payload: *mut c_void,
-    ) -> ZqRawValue,
+    slot: *mut ZqResultSlotS,
+    convert: ZqPromiseConvertFn,
     drop_convert_data: ZqDropFn,
     convert_data: *mut c_void,
     roots: *const ZqRawValue,
@@ -1435,7 +1425,7 @@ unsafe extern "C" fn zapi_create_promise_with_result_slot(
             .collect()
     };
 
-    match crate::builtins::promise::Promise::create_with_result_slot_roots(
+    match crate::builtins::promise::Promise::create_with_result_slot_inner(
         ctx,
         slot_clone,
         zapi_keep_alive(keep_alive),
@@ -1453,6 +1443,84 @@ unsafe extern "C" fn zapi_create_promise_with_result_slot(
                 return Err(-1);
             }
             Ok(JSValue(raw, std::marker::PhantomData))
+        },
+    ) {
+        Ok(p) => JSValue::from(p).0,
+        Err(_) => ZQ_API_TABLE.const_values[zuqe_zapi::ffi::ZQ_CONST_VALUE_SLOT_EXCEPTION],
+    }
+}
+
+/// Extension-side poll state for an engine-managed Promise job.
+struct ZapiJobPoll {
+    poll: unsafe extern "C" fn(env: ZqRawCtx, poll_data: *mut c_void, out: *mut ZqRawValue) -> i32,
+    drop_poll_data: ZqDropFn,
+    data: *mut c_void,
+}
+
+impl Drop for ZapiJobPoll {
+    fn drop(&mut self) {
+        unsafe { (self.drop_poll_data)(self.data) };
+    }
+}
+
+/// Create a Promise driven by an engine-managed polling job.
+///
+/// The engine owns the whole unit, so every exit settles the Promise: a poll
+/// that reports failure (or an out-of-range code) rejects rather than being
+/// dropped unsettled. That is what frees an extension from ever touching a
+/// capability, a resolving function, or the job queue.
+unsafe extern "C" fn zapi_create_promise_with_job(
+    env: ZqRawCtx,
+    keep_alive: i32,
+    poll: ZqPromisePollFn,
+    drop_poll_data: ZqDropFn,
+    poll_data: *mut c_void,
+    roots: *const ZqRawValue,
+    roots_len: usize,
+) -> ZqRawValue {
+    let ctx = unsafe { ctx_from_env(env) };
+    let state = ZapiJobPoll {
+        poll,
+        drop_poll_data,
+        data: poll_data,
+    };
+    let roots: Vec<JSValue> = if roots.is_null() || roots_len == 0 {
+        Vec::new()
+    } else {
+        unsafe { std::slice::from_raw_parts(roots, roots_len) }
+            .iter()
+            .map(|r| JSValue(*r, std::marker::PhantomData))
+            .collect()
+    };
+
+    match crate::builtins::promise::Promise::create_with_job_poll(
+        ctx,
+        roots,
+        zapi_keep_alive(keep_alive),
+        move |cx| {
+            let env = cx as *mut ScopedContext as ZqRawCtx;
+            let mut out = 0u64;
+            // `state` is captured by the closure and dropped when the job ends,
+            // which runs `drop_poll_data` exactly once.
+            let code = unsafe { (state.poll)(env, state.data, &mut out) };
+            let value = || JSValue(out, std::marker::PhantomData);
+            match code {
+                zuqe_zapi::ffi::ZQ_JOB_RESOLVE => {
+                    Ok(crate::builtins::promise::PromisePoll::Fulfil(value()))
+                }
+                zuqe_zapi::ffi::ZQ_JOB_PENDING => {
+                    Ok(crate::builtins::promise::PromisePoll::Pending)
+                }
+                // The reject value is handed over directly: it may have been
+                // produced on an earlier tick, and routing it through a thrown
+                // exception would lose it to a collection in between.
+                zuqe_zapi::ffi::ZQ_JOB_REJECT => {
+                    Ok(crate::builtins::promise::PromisePoll::Reject(value()))
+                }
+                // An unknown code falls back to the pending exception, so the
+                // Promise still settles rather than being stranded.
+                _ => Err(-1),
+            }
         },
     ) {
         Ok(p) => JSValue::from(p).0,
@@ -1521,17 +1589,31 @@ impl ZapiJobData {
 unsafe extern "C" fn zapi_add_job(
     env: ZqRawCtx,
     run: ZqJobRunFn,
-    trace: Option<ZqJobTraceFn>,
     drop_fn: ZqDropFn,
     data: *mut c_void,
+    roots: *const ZqRawValue,
+    roots_len: usize,
 ) -> i32 {
     let ctx = unsafe { ctx_from_env(env) };
     // The runnable owns `data`: when the host drops the job (Done/Err or queue
     // teardown) `ZapiJobData::drop` frees it. `run`/`trace` only borrow it.
     let owned = ZapiJobData { data, drop_fn };
+    // Copied out of the caller's array: the PQ owns them from here on, so the
+    // job's handles stay reachable without the extension tracing anything.
+    let roots: Vec<JSValue> = if roots.is_null() || roots_len == 0 {
+        Vec::new()
+    } else {
+        unsafe { std::slice::from_raw_parts(roots, roots_len) }
+            .iter()
+            .map(|r| JSValue(*r, std::marker::PhantomData))
+            .collect()
+    };
     ctx.queue_job(
         move |cx| {
             let env = cx as *mut ScopedContext as ZqRawCtx;
+            // Pure adaptation: the contract is the extension's to honour, and
+            // the engine isolates a failed job on its own (drops it and clears
+            // the pending exception, ES §9.5). Nothing to judge here.
             match unsafe { run(owned.data(), env) } {
                 0 => Ok(crate::microtask::JobState::Done),
                 1 => Ok(crate::microtask::JobState::Block),
@@ -1539,7 +1621,7 @@ unsafe extern "C" fn zapi_add_job(
                 _ => Err(-1),
             }
         },
-        ZqJobNode { trace, data },
+        ZqJobNode { roots },
     );
     0
 }
@@ -2504,7 +2586,8 @@ pub(crate) fn new_zapi() -> Box<ZqApi> {
         result_slot_commit: zapi_result_slot_commit,
         result_slot_drop: zapi_result_slot_drop,
         result_slot_take: zapi_result_slot_take,
-        create_promise_with_result_slot: zapi_create_promise_with_result_slot,
+        create_promise_with_job: zapi_create_promise_with_job,
+        create_promise_with_result: zapi_create_promise_with_result,
     })
 }
 

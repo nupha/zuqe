@@ -52,8 +52,21 @@ The job returns:
 
 - `Ok(Some(value))` — fulfill the Promise with `value` and finish the job.
 - `Ok(None)` — no result yet; keep the job registered and poll again later.
-- `Err(code)` — fail the job; the Promise is rejected (the job should have set
-  an exception on `ctx`).
+- `Err(code)` — fail the job; the Promise is rejected with the pending exception
+  (the job should have set one on `ctx`).
+
+That rejection is guaranteed for every constructor built on this plumbing
+(`create_with_job`, `create_with_channel`, `create_with_receiver`,
+`create_with_result_slot`): a still-pending Promise is settled by the shared
+job wrapper, so a `?` on a failure path can never leave the caller waiting
+forever. If the job already settled the Promise, the extra rejection is a
+no-op.
+
+For a job **not** built on that plumbing (`queue_job` / `queue_oneshot_job`
+directly), the rule is on you: the event loop drops a job that returns `Err`
+and never re-queues it. Settle whatever the job owns before returning, and do
+not let `?` escape a job that has a Promise attached — a rejected settle is
+still a settle, but an escaped `Err` strands it. Debug builds assert on this.
 
 If the job is waiting for a _time_ (not an external event), report the next
 deadline with `ScopedContext::set_poll_hint(at)` and make sure the host

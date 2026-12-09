@@ -210,7 +210,9 @@ impl RuntimeImpl {
                         drop(self.gc_job.take()); // release gc tracer
 
                         if res.is_err() {
-                            log::warn!("[task error] {:?}", self.cur_exception);
+                            // ES §9.5: a failed one-shot job is dropped and its
+                            // exception isolated, never leaked into later work.
+                            log::warn!("[task error] job failed: {:?}", self.cur_exception);
                             self.cur_exception = Exception::No;
                             continue;
                         } else if self.interrupt_code.is_some() {
@@ -262,7 +264,19 @@ impl RuntimeImpl {
                                 had_progress = true;
                             }
                             Err(_) => {
-                                log::warn!("[task error] {:?}", self.cur_exception);
+                                // ES §9.5 host hook: a job that fails must not
+                                // take the loop down, and must not leak its
+                                // exception into unrelated work. Drop the job and
+                                // isolate the exception exactly as an uncaught
+                                // error is isolated elsewhere (see the assertion
+                                // at the end of `tick_self`).
+                                //
+                                // The job is dropped, so anything it owned to
+                                // settle stays unsettled; that is the job's own
+                                // contract (promise.md §3.1), and every engine
+                                // constructor turns a failure into a rejection
+                                // before returning.
+                                log::warn!("[task error] job failed: {:?}", self.cur_exception);
                                 self.cur_exception = Exception::No;
                                 // Don't re-queue — treat as Done.
                                 had_progress = true;

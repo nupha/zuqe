@@ -127,20 +127,24 @@ impl Promise {
                     let mut opt = state.borrow_mut();
 
                     if let Some(res) = opt.take() {
+                        // A `?` out of a job drops it without settling: the
+                        // event loop only warns and re-queues nothing. Swallow a
+                        // failed settle instead — the value was stored, so the
+                        // Promise is settled either way.
                         match res {
                             Ok(v) => {
-                                resolving_funcs[0].call(
+                                let _ = resolving_funcs[0].call(
                                     cx,
                                     JSValue::UNDEFINED,
                                     std::slice::from_ref(&v),
-                                )?;
+                                );
                             }
                             Err(e) => {
-                                resolving_funcs[1].call(
+                                let _ = resolving_funcs[1].call(
                                     cx,
                                     JSValue::UNDEFINED,
                                     std::slice::from_ref(&e),
-                                )?;
+                                );
                             }
                         }
                         debug_assert_eq!(

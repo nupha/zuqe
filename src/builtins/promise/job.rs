@@ -21,24 +21,22 @@ impl JobGcTrace for PromiseResolveFunc {
     }
 }
 
-pub(crate) struct JobGcTrace2<A, B> {
-    pub a: A,
-    pub b: B,
+pub(crate) struct JobGcTraceValues {
+    pub(crate) rr: [JSValue; 2],
+    pub(crate) roots: Vec<JSValue>,
 }
 
-/// GC roots of a job whose `convert` closure captured raw JS handles: the
-/// resolving functions plus whatever those handles name.
-pub(crate) struct JobGcTraceRoots {
-    pub rr: [JSValue; 2],
-    pub roots: Vec<JSValue>,
-}
-
-impl JobGcTrace for JobGcTraceRoots {
+impl JobGcTrace for JobGcTraceValues {
     fn job_trace_values(&self, tr: &mut GcTraceCtx) {
         for v in self.rr.iter().chain(self.roots.iter()) {
             v.trace(tr);
         }
     }
+}
+
+pub(crate) struct JobGcTrace2<A, B> {
+    pub a: A,
+    pub b: B,
 }
 
 impl<A, B> JobGcTrace for JobGcTrace2<A, B>
@@ -156,7 +154,11 @@ pub(super) fn js_promise_reaction_job(
     // as an extension, we support undefined as value to avoid
     // creating a dummy promise in the 'await' implementation of async functions
     if !func.is_undefined() {
-        func.call(ctx, JSValue::UNDEFINED, std::slice::from_ref(&result))?;
+        // This is a job: a `?` here would drop the reaction job without
+        // settling anything downstream. Swallowing it keeps the chain intact —
+        // a failed settle leaves the derived Promise pending, which is the
+        // failure mode the caller can already observe.
+        let _ = func.call(ctx, JSValue::UNDEFINED, std::slice::from_ref(&result));
     }
 
     Ok(())
@@ -168,10 +170,22 @@ pub(super) fn js_promise_resolve_thenable_job(
     thenable: JSValue,
     then_func: JSValue,
 ) -> Result<(), i32> {
-    let rr = promise.create_resolving_functions(ctx)?;
+    // `?` here would escape the job, and the event loop drops an escaped job
+    // without settling anything — the Promise would stay pending forever. So
+    // every failure below is turned into a rejection (or swallowed, once
+    // rejecting is itself impossible) instead of being returned.
+    let rr = match promise.make_resolving_functions(ctx) {
+        Ok(rr) => rr,
+        Err(_) => {
+            let err_val = ctx.take_exception().to_value(ctx);
+            let mut p = promise;
+            p.reject(ctx, err_val);
+            return Ok(());
+        }
+    };
     if then_func.call(ctx, thenable, &rr).is_err() {
         let err_val = ctx.take_exception().to_value(ctx);
-        rr[1].call(ctx, JSValue::UNDEFINED, std::slice::from_ref(&err_val))?;
+        let _ = rr[1].call(ctx, JSValue::UNDEFINED, std::slice::from_ref(&err_val));
     }
 
     Ok(())
