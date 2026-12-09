@@ -1300,7 +1300,7 @@ struct ZapiResultSlotHandle {
     slot: crate::builtins::promise::PromiseResultSlot<ZapiSlotPayload>,
 }
 
-fn zapi_keep_alive(v: i32) -> crate::builtins::promise::PromiseKeepAlive {
+const fn zapi_keep_alive(v: i32) -> crate::builtins::promise::PromiseKeepAlive {
     match v {
         ZQ_PROMISE_KEEPALIVE_WHILE_OBSERVED => {
             crate::builtins::promise::PromiseKeepAlive::WhileObserved
