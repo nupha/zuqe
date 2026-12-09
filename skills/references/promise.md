@@ -78,12 +78,11 @@ Also re-check your own deadline on every poll (wakes can be early/spurious).
 `PromiseResultSlot` is the simple, general way to settle a Promise once. Use it
 by default unless you have a specific reason to use a channel/receiver.
 
-- `PromiseResultSlot::new(ctx)` creates a slot for the current runtime.
+- `Promise::create_with_result_slot(ctx, keep_alive, roots, convert)` creates the slot (bound to the current runtime) together with the Promise, and returns `(promise, slot)`. `convert` runs on the JS thread and turns the value into a `JSResult`; `roots` are extra GC roots kept reachable while the job waits.
 - `slot.commit(value)` submits the result (`Ok(())` on success, `Err(value)` if a value was already committed). This can be called from another thread.
 - `slot.is_empty()` reports whether no value has been committed yet.
 - `slot.try_take()` takes the committed value, for code that drives the slot itself.
 - `slot.clone()` shares the same slot so multiple producers can hold it.
-- `Promise::create_with_result_slot(ctx, slot, keep_alive, convert)` creates a Promise that waits for the slot; `convert` runs on the JS thread and turns the value into a `JSResult`.
 
 `keep_alive` controls whether the waiting Promise keeps the event loop alive when not observed (`await` / `.then()`): `PromiseKeepAlive::Always` or `PromiseKeepAlive::WhileObserved` (see [3.4](#34-keep-the-loop-alive-only-while-observed)).
 
@@ -91,17 +90,15 @@ Effects / rules:
 
 - When a value is committed (including from another thread), the waiting event loop wakes up promptly.
 - The slot accepts one value. A second commit returns `Err(value)`.
-- The slot passed to `create_with_result_slot` must be empty, or the call fails with an internal error.
 - If all committers drop without committing, the waiting job ends (no hang, no leak). In debug builds it prints a warning to stderr.
 
 ```rust
 use zuqe::builtins::promise::PromiseKeepAlive;
 
-let slot = PromiseResultSlot::new(ctx);
-let promise = Promise::create_with_result_slot(
+let (promise, slot) = Promise::create_with_result_slot(
     ctx,
-    slot.clone(),
     PromiseKeepAlive::Always,
+    Vec::new(),
     |cx, data: u32| Ok(zuqe::JSValue::from(data as i32)),
 )?;
 
@@ -167,10 +164,10 @@ Use `WhileObserved` for fire-and-forget work that must not block process exit, b
 ```rust
 use zuqe::builtins::promise::PromiseKeepAlive;
 
-let promise = Promise::create_with_result_slot(
+let (promise, slot) = Promise::create_with_result_slot(
     ctx,
-    slot,
     PromiseKeepAlive::WhileObserved,
+    Vec::new(),
     |cx, data: ()| Ok(zuqe::JSValue::UNDEFINED),
 )?;
 ```
@@ -242,7 +239,7 @@ the value type must be `Send` when passed across threads.
 | Use case                                                                          | API                                                                |
 | --------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
 | Poll host state on the JS thread                                                  | `create_with_job(ctx, keep_alive, job)`                            |
-| One-shot result from another thread (default/simple choice)                       | `create_with_result_slot(ctx, slot, keep_alive, convert)`          |
+| One-shot result from another thread (default/simple choice)                       | `create_with_result_slot(ctx, keep_alive, roots, convert)`         |
 | Producer is already a `WakeReceiver` / channel-shaped                             | `create_with_receiver` / `create_with_channel` (with `keep_alive`) |
 | Unobserved Promise must not keep the process alive (only while `await`/`.then()`) | pass `PromiseKeepAlive::WhileObserved`                             |
 | Existing callback-style integration (same-thread `notify`)                        | `create_from_future`                                               |

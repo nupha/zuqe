@@ -208,7 +208,7 @@ impl<D: Send + 'static> PromiseResultSlot<D> {
     /// Binding is mandatory so a `commit()`/drop from any clone (typically an
     /// IO thread) always wakes the parked event loop, with no extra attach step
     /// to forget.
-    pub fn new(ctx: &ScopedContext) -> Self {
+    pub(crate) fn new(ctx: &ScopedContext) -> Self {
         let slot = Self {
             data: Arc::new(SlotInner {
                 value: Mutex::new(None),
@@ -541,27 +541,33 @@ impl Promise {
 
     /// Create Promise driven by a [`PromiseResultSlot`].
     ///
-    /// The slot can be used, typically from another thread, to submit a single
-    /// value of type `D` via [`PromiseResultSlot::commit`]. When the value is
-    /// taken, `convert` is called inside a JS context to turn it into a
+    /// The slot is created here (bound to `ctx`'s runtime park state) and
+    /// returned to the caller, so it can be used, typically from another
+    /// thread, to submit a single value of type `D` via
+    /// [`PromiseResultSlot::commit`]. When the value is taken,
+    /// `convert` is called inside a JS context to turn it into a
     /// `JSValue` and resolve the Promise.
     ///
     /// `keep_alive` controls whether a waiting (not-yet-settled) Promise keeps
     /// the event loop alive when it is not observed (`await` / `.then()`).
-    #[inline(always)]
     pub fn create_with_result_slot<D: Send + 'static>(
         ctx: &mut ScopedContext,
-        slot: PromiseResultSlot<D>,
         keep_alive: PromiseKeepAlive,
+        roots: Vec<JSValue>,
         convert: impl FnOnce(&mut ScopedContext, D) -> JSResult + 'static,
-    ) -> Result<Self, i32> {
-        Self::create_with_result_slot_inner(ctx, slot, keep_alive, Vec::new(), convert)
+    ) -> Result<(Self, PromiseResultSlot<D>), i32> {
+        let slot = PromiseResultSlot::new(ctx);
+        let promise =
+            Self::create_with_result_slot_inner(ctx, slot.clone(), keep_alive, roots, convert)?;
+        Ok((promise, slot))
     }
 
-    /// [`create_with_result_slot`](Self::create_with_result_slot) with extra GC
-    /// roots, for a `convert` built from raw JS handles: they stay reachable
-    /// while the job waits, so a collection between install and commit cannot
-    /// free them.
+    /// [`create_with_result_slot`](Self::create_with_result_slot) driven by a
+    /// caller-supplied slot.
+    ///
+    /// `roots` are extra GC roots for a `convert` built from raw JS handles:
+    /// they stay reachable while the job waits, so a collection between
+    /// install and commit cannot free them.
     pub(crate) fn create_with_result_slot_inner<D: Send + 'static>(
         ctx: &mut ScopedContext,
         slot: PromiseResultSlot<D>,

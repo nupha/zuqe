@@ -51,7 +51,7 @@ pub trait AsyncIteratorFetcher: GcTrace {
     /// - `Ok(IterFetchStatus::Done)`        — iteration ended.
     /// - `Ok(IterFetchStatus::Wait)`        — no data yet, retry next tick.
     /// - `Err(_)`                           — error, reject the promise.
-    fn try_fetch(&self, cx: &mut ScopedContext) -> Result<IterFetchStatus, i32>;
+    fn try_fetch(&self, ctx: &mut ScopedContext) -> Result<IterFetchStatus, i32>;
 
     /// Called when `return()` is invoked on the JS side.
     /// Override this to release resources (e.g. drop a receiver).

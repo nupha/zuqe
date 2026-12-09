@@ -11,19 +11,15 @@ use crate::{
     JS_CLASS_BIG_INT64_ARRAY, JS_CLASS_BIG_UINT64_ARRAY, JS_CLASS_INT8_ARRAY, JS_CLASS_INT16_ARRAY,
     JS_CLASS_INT32_ARRAY, JS_CLASS_SHARED_ARRAY_BUFFER, JS_CLASS_UINT8_ARRAY,
     JS_CLASS_UINT16_ARRAY, JS_CLASS_UINT32_ARRAY, JSResult,
-    bigint::from_i64,
-    bigint::from_u64,
-    bigint::to_bigint64,
-    bigint::to_biguint64,
+    bigint::{from_i64, from_u64, to_bigint64, to_biguint64},
     builtins::{
         bigint::to_big_int,
-        promise::{Promise, PromiseResultSlot},
+        promise::{Promise, PromiseKeepAlive},
     },
     class::ClassID,
     context::ScopedContext,
     error::ErrCode,
-    function::CallContext,
-    function::FieldDef,
+    function::{CallContext, FieldDef},
     object::TypedArray,
     runtime::RuntimeImpl,
     value::JSValue,
@@ -821,13 +817,8 @@ pub fn js_atomics_wait_async(ctx: &mut ScopedContext, cc: CallContext) -> JSResu
         (q.max(0.0) * 1e6) as i64
     };
 
-    let slot = PromiseResultSlot::<&'static str>::new(ctx);
-    let promise = Promise::create_with_result_slot(
-        ctx,
-        slot.clone(),
-        crate::builtins::promise::PromiseKeepAlive::Always,
-        str_val,
-    )?;
+    let (promise, slot) =
+        Promise::create_with_result_slot(ctx, PromiseKeepAlive::Always, Vec::new(), str_val)?;
 
     let worker_key = key;
     let worker_waiter = waiter.clone();

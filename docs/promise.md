@@ -70,8 +70,8 @@ resolving functions are traced via `JobGcTrace2`.
 
 `create_with_receiver` and `create_with_channel` wrap `create_with_job` around a
 `WakeReceiver<D>`; the runtime polls `try_recv()` on the JS thread and calls the
-host `convert` once. `create_with_result_slot` uses a shared, single-shot
-`PromiseResultSlot<D>` instead. The `*_hold_when_awaited` variants return
+host `convert` once. `create_with_result_slot` creates a shared, single-shot
+`PromiseResultSlot<D>` and returns it alongside the Promise. The `*_hold_when_awaited` variants return
 `Continue` instead of `Block` while the Promise has no reactions, so an
 unobserved promise does not keep the process alive.
 
