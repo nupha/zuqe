@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// SPDX-FileCopyrightText: Copyright (c) 2025-2026 John Ray <996351336@qq.com>
+// SPDX-FileCopyrightText: Copyright (c) 2026 John Ray <996351336@qq.com>
 
 use std::{
     borrow::Cow,
@@ -1184,21 +1184,6 @@ unsafe extern "C" fn zapi_gc_set_trace_func(
     0
 }
 
-/// GC node for a queued job. The engine owns the handles, so they stay valid
-/// for the job's whole lifetime and are marked on every collection — an
-/// extension never writes a trace function for its own job.
-struct ZqJobNode {
-    roots: Vec<JSValue>,
-}
-
-impl crate::microtask::JobGcTrace for ZqJobNode {
-    fn job_trace_values(&self, gcx: &mut gc_lite::GcTraceCtx) {
-        for root in &self.roots {
-            root.trace(gcx);
-        }
-    }
-}
-
 /// Take the pending exception and return its raw handle
 /// (value_undefined if none). Mirrors ScopedContext::take_exception.
 unsafe extern "C" fn zapi_take_exception(env: ZqRawCtx) -> ZqRawValue {
@@ -1608,6 +1593,7 @@ unsafe extern "C" fn zapi_add_job(
             .map(|r| JSValue(*r, std::marker::PhantomData))
             .collect()
     };
+
     ctx.queue_job(
         move |cx| {
             let env = cx as *mut ScopedContext as ZqRawCtx;
@@ -1621,7 +1607,7 @@ unsafe extern "C" fn zapi_add_job(
                 _ => Err(-1),
             }
         },
-        ZqJobNode { roots },
+        roots,
     );
     0
 }
@@ -3213,9 +3199,10 @@ mod class_registration_tests {
                     super::zapi_add_job(
                         cx as *mut ScopedContext as zuqe_zapi::ffi::ZqRawCtx,
                         job_run,
-                        None,
                         job_drop,
                         data,
+                        std::ptr::null(),
+                        0,
                     );
                 }
                 Ok::<(), i32>(())

@@ -2,11 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 John Ray <996351336@qq.com>
 
 mod class_promise;
-mod job;
 mod promise;
 mod settle;
 
-pub(crate) use job::*;
 pub use {
     crate::object::{Promise, PromiseResolveFunc},
     class_promise::*,

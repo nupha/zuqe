@@ -13,7 +13,7 @@ use std::{
 use gc_lite::{GcTrace, GcTraceCtx};
 
 use crate::{
-    JobState,
+    JobGcTrace2, JobState,
     atom::Atom,
     context::ScopedContext,
     error::JSResult,
@@ -21,7 +21,7 @@ use crate::{
     value::JSValue,
 };
 
-use super::{JobGcTrace2, Promise};
+use super::Promise;
 
 pub(crate) struct PromiseFutureState {
     pub(crate) result: Option<Result<JSValue, JSValue>>,

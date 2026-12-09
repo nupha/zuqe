@@ -68,18 +68,136 @@ impl GcTrace for OneshotJob {
 }
 
 pub trait JobGcTrace {
-    fn job_trace_values(&self, gcx: &mut GcTraceCtx);
+    fn job_gc_trace(&self, gcx: &mut GcTraceCtx);
 }
 
 impl JobGcTrace for () {
     #[inline(always)]
-    fn job_trace_values(&self, _: &mut GcTraceCtx) {}
+    fn job_gc_trace(&self, _: &mut GcTraceCtx) {}
 }
 
 impl JobGcTrace for JSValue {
     #[inline(always)]
-    fn job_trace_values(&self, gcx: &mut GcTraceCtx) {
+    fn job_gc_trace(&self, gcx: &mut GcTraceCtx) {
         self.trace(gcx);
+    }
+}
+
+impl<T: JobGcTrace> JobGcTrace for [T] {
+    #[inline(always)]
+    fn job_gc_trace(&self, gcx: &mut GcTraceCtx) {
+        for v in self {
+            v.job_gc_trace(gcx);
+        }
+    }
+}
+
+impl<T: JobGcTrace, const N: usize> JobGcTrace for [T; N] {
+    #[inline(always)]
+    fn job_gc_trace(&self, gcx: &mut GcTraceCtx) {
+        self.as_slice().job_gc_trace(gcx);
+    }
+}
+
+impl<T: JobGcTrace> JobGcTrace for Vec<T> {
+    #[inline(always)]
+    fn job_gc_trace(&self, gcx: &mut GcTraceCtx) {
+        self.as_slice().job_gc_trace(gcx);
+    }
+}
+
+impl<T: JobGcTrace> JobGcTrace for Box<[T]> {
+    #[inline(always)]
+    fn job_gc_trace(&self, gcx: &mut GcTraceCtx) {
+        (**self).job_gc_trace(gcx);
+    }
+}
+
+impl<T: JobGcTrace> JobGcTrace for &[T] {
+    #[inline(always)]
+    fn job_gc_trace(&self, gcx: &mut GcTraceCtx) {
+        (*self).job_gc_trace(gcx);
+    }
+}
+
+pub(crate) struct JobGcTrace2<A, B> {
+    pub a: A,
+    pub b: B,
+}
+
+impl<A, B> JobGcTrace for JobGcTrace2<A, B>
+where
+    A: JobGcTrace,
+    B: JobGcTrace,
+{
+    #[inline(always)]
+    fn job_gc_trace(&self, tr: &mut GcTraceCtx) {
+        self.a.job_gc_trace(tr);
+        self.b.job_gc_trace(tr);
+    }
+}
+
+pub(crate) struct JobGcTrace3<A, B, C> {
+    pub a: A,
+    pub b: B,
+    pub c: C,
+}
+
+impl<A, B, C> JobGcTrace for JobGcTrace3<A, B, C>
+where
+    A: JobGcTrace,
+    B: JobGcTrace,
+    C: JobGcTrace,
+{
+    #[inline(always)]
+    fn job_gc_trace(&self, tr: &mut GcTraceCtx) {
+        self.a.job_gc_trace(tr);
+        self.b.job_gc_trace(tr);
+        self.c.job_gc_trace(tr);
+    }
+}
+
+pub(crate) struct JobGcTrace4<A, B, C, D> {
+    pub a: A,
+    pub b: B,
+    pub c: C,
+    pub d: D,
+}
+
+impl<A, B, C, D> JobGcTrace for JobGcTrace4<A, B, C, D>
+where
+    A: JobGcTrace,
+    B: JobGcTrace,
+    C: JobGcTrace,
+    D: JobGcTrace,
+{
+    #[inline(always)]
+    fn job_gc_trace(&self, tr: &mut GcTraceCtx) {
+        self.a.job_gc_trace(tr);
+        self.b.job_gc_trace(tr);
+        self.c.job_gc_trace(tr);
+        self.d.job_gc_trace(tr);
+    }
+}
+
+/// JobGcTrace wrapper for 5 values (used by js_dynamic_import).
+pub(crate) struct JobGcTrace5<A, B, C, D, E> {
+    pub a: A,
+    pub b: B,
+    pub c: C,
+    pub d: D,
+    pub e: E,
+}
+
+impl<A: JobGcTrace, B: JobGcTrace, C: JobGcTrace, D: JobGcTrace, E: JobGcTrace> JobGcTrace
+    for JobGcTrace5<A, B, C, D, E>
+{
+    fn job_gc_trace(&self, gcx: &mut GcTraceCtx) {
+        self.a.job_gc_trace(gcx);
+        self.b.job_gc_trace(gcx);
+        self.c.job_gc_trace(gcx);
+        self.d.job_gc_trace(gcx);
+        self.e.job_gc_trace(gcx);
     }
 }
 
@@ -97,7 +215,7 @@ impl ContextImpl {
     {
         self.polling_jobs.push_back(PollingJob {
             runnable: Box::new(runnable),
-            gc_trace: Some(Box::new(move |gcx| gc_trace_nodes.job_trace_values(gcx))),
+            gc_trace: Some(Box::new(move |gcx| gc_trace_nodes.job_gc_trace(gcx))),
         });
     }
 
@@ -112,7 +230,7 @@ impl ContextImpl {
     {
         self.oneshot_jobs.push_back(OneshotJob {
             runnable: Box::new(runnable),
-            gc_trace: Some(Box::new(move |gcx| gc_trace_nodes.job_trace_values(gcx))),
+            gc_trace: Some(Box::new(move |gcx| gc_trace_nodes.job_gc_trace(gcx))),
         });
     }
 }

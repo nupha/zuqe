@@ -11,7 +11,7 @@ use std::{
 use gc_lite::{GcHead, GcRef, GcTrace};
 
 use crate::{
-    JS_CLASS_PROMISE, JobState, WriteBarrier, WriteBarrierVec,
+    JS_CLASS_PROMISE, JobGcTrace2, JobState, WriteBarrier, WriteBarrierVec,
     atom::Atom,
     builtins::error::js_aggregate_error_constructor,
     context::{ContextImpl, ScopedContext},
@@ -21,11 +21,10 @@ use crate::{
     runtime::ParkState,
     value::JSValue,
 };
-
 #[cfg(feature = "crossbeam_channel")]
 use crate::{TryRecvError, WakeReceiver};
 
-use super::{JobGcTraceValues, PromiseReaction, PromiseResolvePayload};
+use super::{PromiseReaction, PromiseResolvePayload};
 
 pub type JSHostPromiseRejectionTracker = fn(
     ctx: &mut ContextImpl,
@@ -532,7 +531,7 @@ impl Promise {
                     Ok(JobState::Done)
                 }
             },
-            JobGcTraceValues { rr, roots },
+            JobGcTrace2 { a: rr, b: roots },
         );
 
         ctx.rt_mut().gc_pending_promises.push(promise);

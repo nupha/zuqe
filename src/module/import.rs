@@ -4,9 +4,9 @@
 use gc_lite::{GcNode, GcTrace, GcTraceCtx};
 
 use crate::{
-    Callback,
+    Callback, JobGcTrace5,
     atom::Atom,
-    builtins::promise::{JobGcTrace5, Promise},
+    builtins::promise::Promise,
     context::ScopedContext,
     error::JSResult,
     function::{CallContext, NativeFunction},
