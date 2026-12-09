@@ -24,14 +24,14 @@ use zuqe_zapi::ffi::{
     ZQ_CONST_VALUE_SLOT_UNDEFINED, ZQ_CONST_VALUE_SLOT_ZERO, ZQ_FIELD_BOOL, ZQ_FIELD_FLOAT,
     ZQ_FIELD_FUNC, ZQ_FIELD_GETSET, ZQ_FIELD_INT, ZQ_FIELD_STR, ZQ_FIELD_UNDEFINED, ZQ_MEMBER_BOOL,
     ZQ_MEMBER_FLOAT, ZQ_MEMBER_GETSET, ZQ_MEMBER_INT, ZQ_MEMBER_METHOD, ZQ_MEMBER_STR,
-    ZQ_MEMBER_UNDEFINED, ZQ_PROMISE_KEEPALIVE_ALWAYS, ZQ_PROMISE_KEEPALIVE_WHILE_OBSERVED,
-    ZQ_PROP_CONFIGURABLE, ZQ_PROP_ENUMERABLE, ZQ_PROP_KIND_ACCESSOR, ZQ_PROP_KIND_DATA,
-    ZQ_PROP_WRITABLE, ZQ_VALUE_TYPE_BIGINT, ZQ_VALUE_TYPE_BOOL, ZQ_VALUE_TYPE_EXCEPTION,
-    ZQ_VALUE_TYPE_FUNCTION, ZQ_VALUE_TYPE_NULL, ZQ_VALUE_TYPE_NUMBER, ZQ_VALUE_TYPE_OBJECT,
-    ZQ_VALUE_TYPE_STRING, ZQ_VALUE_TYPE_SYMBOL, ZQ_VALUE_TYPE_UNDEFINED, ZqApi, ZqBodyFn,
-    ZqCallInfoS, ZqClassDef, ZqDropFn, ZqFieldDef, ZqGcTraceCtxS, ZqGcTraceFn, ZqJobRunFn,
-    ZqMemberDef, ZqPromiseCapabilityS, ZqPromiseConvertFn, ZqPromisePollFn, ZqPropertyDescriptorS,
-    ZqRawCtx, ZqRawValue, ZqResultSlotS, ZqRuntime, ZqWakeHandleS,
+    ZQ_MEMBER_UNDEFINED, ZQ_PROMISE_KEEPALIVE_WHILE_OBSERVED, ZQ_PROP_CONFIGURABLE,
+    ZQ_PROP_ENUMERABLE, ZQ_PROP_KIND_ACCESSOR, ZQ_PROP_KIND_DATA, ZQ_PROP_WRITABLE,
+    ZQ_VALUE_TYPE_BIGINT, ZQ_VALUE_TYPE_BOOL, ZQ_VALUE_TYPE_EXCEPTION, ZQ_VALUE_TYPE_FUNCTION,
+    ZQ_VALUE_TYPE_NULL, ZQ_VALUE_TYPE_NUMBER, ZQ_VALUE_TYPE_OBJECT, ZQ_VALUE_TYPE_STRING,
+    ZQ_VALUE_TYPE_SYMBOL, ZQ_VALUE_TYPE_UNDEFINED, ZqApi, ZqBodyFn, ZqCallInfoS, ZqClassDef,
+    ZqDropFn, ZqFieldDef, ZqGcTraceCtxS, ZqGcTraceFn, ZqJobRunFn, ZqMemberDef, ZqPromiseConvertFn,
+    ZqPromisePollFn, ZqPropertyDescriptorS, ZqRawCtx, ZqRawValue, ZqResultSlotS, ZqRuntime,
+    ZqWakeHandleS,
 };
 
 /// The oldest extension ABI this host still loads.
@@ -1214,29 +1214,6 @@ unsafe extern "C" fn zapi_exception(env: ZqRawCtx) -> ZqRawValue {
         "exception() must never return the exception sentinel"
     );
     raw
-}
-/// `NewPromiseCapability(%Promise%)`: a pending Promise plus its
-/// `[[Resolve]]` / `[[Reject]]` functions. The promise stays rooted
-/// (`gc_pending_promises`) until settled; settling happens through the
-/// resolving functions, which remove it automatically. The resolving functions
-/// are *not* rooted here — the caller keeps them alive (e.g. via a job trace).
-unsafe extern "C" fn zapi_new_promise_capability(
-    env: ZqRawCtx,
-    out: *mut ZqPromiseCapabilityS,
-) -> i32 {
-    let ctx = unsafe { ctx_from_env(env) };
-    match crate::builtins::promise::Promise::create(ctx) {
-        Ok((p, rr)) => {
-            ctx.rt_mut().gc_pending_promises.push(p);
-            unsafe {
-                (*out).promise = crate::value::JSValue::from(p).0;
-                (*out).resolve = rr[0].0;
-                (*out).reject = rr[1].0;
-            }
-            0
-        }
-        Err(_) => -1,
-    }
 }
 
 /// Concrete wake handle handed to extensions as an opaque `*mut ZqWakeHandleS`.
@@ -2520,9 +2497,6 @@ pub(crate) fn new_zapi() -> Box<ZqApi> {
         get_object_payload: zapi_get_object_payload,
         take_object_payload: zapi_take_object_payload,
         new_builtin_function: zapi_new_builtin_function,
-
-        // ── promise ──
-        new_promise_capability: zapi_new_promise_capability,
 
         // ── job queue ──
         add_job: zapi_add_job,
