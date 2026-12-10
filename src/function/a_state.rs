@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 John Ray <996351336@qq.com>
 
-use std::{mem, ptr::NonNull};
+use std::{cell::Cell, mem, ptr::NonNull};
 
 use gc_lite::{GcRef, GcTrace, GcTraceCtx};
 
@@ -64,6 +64,13 @@ pub struct AsyncStateImpl {
 
     /// The bytecode function object, kept alive for resume to access bytecode.
     pub(crate) bytecode_func: BCWrapper,
+
+    /// Index of this state in `RuntimeImpl::gc_pending_async_states`, or
+    /// `usize::MAX` when it is not root-pending. Maintained by
+    /// [`AsyncState::root_pending`] / [`AsyncState::unroot_pending`] so
+    /// completion is O(1) instead of a linear scan (n concurrent async
+    /// functions would otherwise complete in O(n²)).
+    pub(crate) pending_idx: Cell<usize>,
 }
 
 impl GcTrace for AsyncStateImpl {
@@ -158,6 +165,7 @@ impl AsyncStateImpl {
             frame: AsyncFrameState::Active(frame_idx),
             bytecode_func,
             throw_flag: false,
+            pending_idx: Cell::new(usize::MAX),
         })
     }
 
@@ -401,8 +409,39 @@ impl AsyncState {
         // scope-local protection ends there. Root it on the runtime until
         // completion — promise-reaction trace edges alone left a GC-timing
         // window where a still-resumable state was collected (UAF).
-        ctx.rt_mut().gc_pending_async_states.push(a_state);
+        a_state.root_pending(ctx);
 
         Ok(a_state)
+    }
+
+    /// Add this state to the runtime's GC root list and record its slot, so
+    /// [`unroot_pending`](Self::unroot_pending) can remove it in O(1).
+    pub(crate) fn root_pending(&self, ctx: &mut ScopedContext) {
+        let idx = ctx.rt().gc_pending_async_states.len();
+        ctx.rt_mut().gc_pending_async_states.push(*self);
+        self.pending_idx.set(idx);
+    }
+
+    /// Remove this state from the runtime's GC root list in O(1): `swap_remove`
+    /// then fix the index of the element that moved into the vacated slot.
+    /// A no-op when the state is not root-pending (already completed).
+    pub(crate) fn unroot_pending(&self, ctx: &mut ScopedContext) {
+        let idx = self.pending_idx.replace(usize::MAX);
+        if idx == usize::MAX {
+            return;
+        }
+        let rt = ctx.rt_mut();
+        debug_assert!(
+            rt.gc_pending_async_states
+                .get(idx)
+                .is_some_and(|s| s.gc_node_ptr() == self.gc_node_ptr()),
+            "stale pending_idx {idx} for async state {:p}",
+            self.gc_node_ptr()
+        );
+
+        rt.gc_pending_async_states.swap_remove(idx);
+        if let Some(moved) = rt.gc_pending_async_states.get(idx) {
+            moved.pending_idx.set(idx);
+        }
     }
 }

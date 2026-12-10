@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 John Ray <996351336@qq.com>
 
-use std::{cell::Cell, ptr::NonNull, rc::Rc};
+use std::ptr::NonNull;
 
 use gc_lite::{GcHead, GcTrace, GcTraceCtx};
 
@@ -24,10 +24,10 @@ pub struct PromiseResolvePayload {
     /// the target Promise
     pub(super) promise: Promise,
 
-    /// promise is resolved?
-    /// Note: this flag is shared between resolve and reject functions.
-    /// so Rc<T> is used here.
-    pub(super) resolved: Rc<Cell<bool>>,
+    /// Generation of the resolving-functions pair this function belongs to.
+    /// Both functions of a pair share it; the promise records the highest
+    /// generation that has started resolving (see `PromisePayload::begin_resolve`).
+    pub(super) pair_gen: u32,
 }
 
 impl GcTrace for PromiseResolvePayload {
@@ -44,15 +44,19 @@ impl PromiseResolveFunc {
         args: &[JSValue],
         _flags: i32,
     ) -> JSResult {
-        let mut prf = PromiseResolveFunc::try_from(func_obj).unwrap();
+        let prf = PromiseResolveFunc::try_from(func_obj).unwrap();
         let class_id = prf.class_id();
 
-        let s: &mut PromiseResolvePayload = prf.payload_mut();
-        if s.resolved.get() {
+        let (mut promise, pair_gen) = {
+            let s = prf.payload();
+            (s.promise, s.pair_gen)
+        };
+
+        // [[AlreadyResolved]]: a call from this pair, or from an older pair
+        // that has already resolved, is a no-op.
+        if !promise.payload().begin_resolve(pair_gen) {
             return Ok(JSValue::UNDEFINED);
         }
-
-        s.resolved.set(true);
 
         let is_reject = class_id == JS_CLASS_PROMISE_REJECT_FUNCTION;
         let resolution = if !args.is_empty() {
@@ -60,8 +64,6 @@ impl PromiseResolveFunc {
         } else {
             JSValue::UNDEFINED
         };
-
-        let mut promise = s.promise;
 
         if is_reject || !resolution.is_object() {
             promise.settle(ctx, resolution, is_reject);
@@ -294,15 +296,9 @@ impl Promise {
         }
 
         // Remove from pending_promises — the Promise is no longer Pending.
+        // O(1) via the slot index recorded when it was rooted.
         let self_node = self.gc_node_ptr();
-        let rt = ctx.rt_mut();
-        if let Some(idx) = rt
-            .gc_pending_promises
-            .iter()
-            .position(|p| p.gc_node_ptr() == self_node)
-        {
-            rt.gc_pending_promises.swap_remove(idx);
-        }
+        self.unroot_pending(ctx);
 
         let (state, is_handled) = {
             let s = if is_reject {

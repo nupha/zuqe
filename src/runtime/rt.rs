@@ -6,7 +6,7 @@ use std::{any::Any, cell::Cell, ffi::c_void, process::ExitCode, sync::Arc};
 use gc_lite::{GcHeap, GcPartitionId, GcTrace, GcTraceCtx, GcTraceFn};
 
 use crate::{
-    Runtime,
+    JobTraceRef, Runtime,
     atom::{Atom, AtomInfo, AtomKind, AtomRegistry, JS_ATOM_HASH_PRIVATE, JS_ATOM_HASH_SYMBOL},
     builtins::{
         array_buffer::JSSharedArrayBufferFunctions, promise::JSHostPromiseRejectionTracker,
@@ -148,7 +148,7 @@ pub struct RuntimeImpl {
     /// gc partition id
     pub(crate) gc_part_hot: GcPartitionId,
     /// Hold currently running job gc tracer, so that GC can trace it.
-    pub(crate) gc_job: Option<Box<dyn GcTraceFn>>,
+    pub(crate) gc_job: Option<JobTraceRef>,
     /// user defined gc trace callbacks (closures, registered via `gc_set_trace_handler`).
     /// Multiple callbacks are supported; each runs at every GC.
     pub(crate) gc_user_trace: Vec<Box<dyn GcTraceFn>>,
@@ -906,7 +906,7 @@ impl RuntimeImpl {
     /// Called after GC to queue oneshot jobs for collected targets.
     #[cfg(feature = "builtin_weakref")]
     pub(crate) fn process_finrec_cleanups(&mut self) {
-        use crate::microtask::OneshotJob;
+        use crate::ContextImpl;
         use std::ops::DerefMut;
 
         let pending = std::mem::take(&mut self.finrec_pending_cleanups);
@@ -920,20 +920,18 @@ impl RuntimeImpl {
                 continue;
             }
 
-            let job = OneshotJob {
-                runnable: Box::new(move |cx| {
+            // Push the job directly to the context's oneshot queue.
+            let ctx_impl: &mut ContextImpl = DerefMut::deref_mut(&mut ctx_ptr);
+            ctx_impl.queue_oneshot_job(
+                move |cx| {
                     callback.call(cx, JSValue::UNDEFINED, &[held_value])?;
                     Ok(())
-                }),
-                gc_trace: Some(Box::new(move |gcx| {
-                    callback.trace(gcx);
-                    held_value.trace(gcx);
-                })),
-            };
-
-            // Push the job directly to the context's oneshot queue
-            let ctx_impl: &mut crate::context::ContextImpl = DerefMut::deref_mut(&mut ctx_ptr);
-            ctx_impl.oneshot_jobs.push_back(job);
+                },
+                crate::JobGcTrace2 {
+                    a: callback,
+                    b: held_value,
+                },
+            );
         }
     }
 }

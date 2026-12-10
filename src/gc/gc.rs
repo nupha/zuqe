@@ -378,9 +378,9 @@ impl RuntimeImpl {
             // objects that reference them (BytecodeImpl via ATOM opcodes,
             // ShapeImpl via property keys etc.). See `GcTrace for Atom`.
 
-            // trace currently runnnig job
-            if let Some(f) = self.gc_job.as_ref() {
-                f(&mut gcx);
+            // trace currently running job
+            if let Some(job) = self.gc_job.as_ref() {
+                job.trace(&mut gcx);
             }
 
             // trace user defined gc (closure handlers)

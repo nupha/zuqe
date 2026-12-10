@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 John Ray <996351336@qq.com>
 
-use gc_lite::{GcTrace, GcTraceCtx, GcTraceFn};
+use gc_lite::{GcTrace, GcTraceCtx};
 
 use crate::{ScopedContext, context::ContextImpl, value::JSValue};
 
@@ -20,50 +20,156 @@ pub enum JobState {
     Continue,
 }
 
+/// GC-traceable handle to a job the tick loop is currently running.
+///
+/// A running job has been popped out of its queue, so it is no longer reachable
+/// from the context roots, yet the JS values it captured must stay alive while
+/// it runs. The tick loop points `RuntimeImpl::gc_job` here so a collection
+/// triggered inside the job traces them. The reference is only dereferenced for
+/// the duration of `run`, while the job is still alive on the tick stack.
+pub(crate) trait JobTraceNode {
+    fn trace_job(&self, gcx: &mut GcTraceCtx);
+}
+
+/// Type-erased, copyable pointer to a running [`JobTraceNode`].
+///
+/// `RuntimeImpl` cannot hold a borrow of the job (the tick loop owns it), so the
+/// pointer and the trace thunk are stored instead.
+#[derive(Clone, Copy)]
+pub(crate) struct JobTraceRef {
+    data: *const (),
+    trace: unsafe fn(*const (), &mut GcTraceCtx),
+}
+
+impl JobTraceRef {
+    pub(crate) fn of<T: JobTraceNode>(job: &T) -> Self {
+        unsafe fn trace_erased<T: JobTraceNode>(p: *const (), gcx: &mut GcTraceCtx) {
+            unsafe { (&*(p as *const T)).trace_job(gcx) };
+        }
+        Self {
+            data: job as *const T as *const (),
+            trace: trace_erased::<T>,
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn trace(&self, gcx: &mut GcTraceCtx) {
+        unsafe { (self.trace)(self.data, gcx) }
+    }
+}
+
 /// A polling job running in background, known as 'micro task'.
 /// May return `Block` or `Continue` to be re-queued for the next tick.
 pub(crate) struct PollingJob {
+    /// The runnable and its GC trace data live in one allocation.
+    job: Box<dyn PollingJobTrait>,
+}
+
+trait PollingJobTrait: JobTraceNode + 'static {
     /// It's safe to call js functions inside this closure.
-    runnable: Box<dyn Fn(&mut ScopedContext) -> Result<JobState, i32>>,
-    /// To trace gc nodes that are referenced by this job.
-    pub(crate) gc_trace: Option<Box<dyn GcTraceFn>>,
+    fn run(&self, ctx: &mut ScopedContext) -> Result<JobState, i32>;
+}
+
+struct PollingJobImpl<F, G> {
+    run: F,
+    trace: G,
+}
+
+impl<F, G> PollingJobTrait for PollingJobImpl<F, G>
+where
+    F: Fn(&mut ScopedContext) -> Result<JobState, i32> + 'static,
+    G: JobGcTrace + 'static,
+{
+    #[inline(always)]
+    fn run(&self, ctx: &mut ScopedContext) -> Result<JobState, i32> {
+        (self.run)(ctx)
+    }
+}
+
+impl<F, G> JobTraceNode for PollingJobImpl<F, G>
+where
+    G: JobGcTrace,
+{
+    #[inline(always)]
+    fn trace_job(&self, gcx: &mut GcTraceCtx) {
+        self.trace.job_gc_trace(gcx);
+    }
+}
+
+impl JobTraceNode for PollingJob {
+    #[inline(always)]
+    fn trace_job(&self, gcx: &mut GcTraceCtx) {
+        self.job.trace_job(gcx);
+    }
 }
 
 impl GcTrace for PollingJob {
     #[inline(always)]
     fn trace(&self, gcx: &mut GcTraceCtx) {
-        if let Some(f) = self.gc_trace.as_ref() {
-            f(gcx)
-        }
+        self.job.trace_job(gcx);
     }
 }
 
 impl PollingJob {
     #[inline(always)]
     pub fn run(&self, ctx: &mut ScopedContext) -> Result<JobState, i32> {
-        (self.runnable)(ctx)
+        self.job.run(ctx)
     }
 }
 
 /// One-shot job — executed once and always completes; never retried.
 pub(crate) struct OneshotJob {
-    pub(crate) runnable: Box<dyn Fn(&mut ScopedContext) -> Result<(), i32>>,
-    pub(crate) gc_trace: Option<Box<dyn GcTraceFn>>,
+    job: Box<dyn OneshotJobTrait>,
 }
 
-impl OneshotJob {
+trait OneshotJobTrait: JobTraceNode + 'static {
+    fn run(&self, ctx: &mut ScopedContext) -> Result<(), i32>;
+}
+
+struct OneshotJobImpl<F, G> {
+    run: F,
+    trace: G,
+}
+
+impl<F, G> OneshotJobTrait for OneshotJobImpl<F, G>
+where
+    F: Fn(&mut ScopedContext) -> Result<(), i32> + 'static,
+    G: JobGcTrace + 'static,
+{
     #[inline(always)]
-    pub fn run(self, ctx: &mut ScopedContext) -> Result<(), i32> {
-        (self.runnable)(ctx)
+    fn run(&self, ctx: &mut ScopedContext) -> Result<(), i32> {
+        (self.run)(ctx)
+    }
+}
+
+impl<F, G> JobTraceNode for OneshotJobImpl<F, G>
+where
+    G: JobGcTrace,
+{
+    #[inline(always)]
+    fn trace_job(&self, gcx: &mut GcTraceCtx) {
+        self.trace.job_gc_trace(gcx);
+    }
+}
+
+impl JobTraceNode for OneshotJob {
+    #[inline(always)]
+    fn trace_job(&self, gcx: &mut GcTraceCtx) {
+        self.job.trace_job(gcx);
     }
 }
 
 impl GcTrace for OneshotJob {
     #[inline(always)]
     fn trace(&self, gcx: &mut GcTraceCtx) {
-        if let Some(f) = self.gc_trace.as_ref() {
-            f(gcx)
-        }
+        self.job.trace_job(gcx);
+    }
+}
+
+impl OneshotJob {
+    #[inline(always)]
+    pub fn run(&self, ctx: &mut ScopedContext) -> Result<(), i32> {
+        self.job.run(ctx)
     }
 }
 
@@ -214,8 +320,10 @@ impl ContextImpl {
         F: Fn(&mut ScopedContext) -> Result<JobState, i32> + 'static,
     {
         self.polling_jobs.push_back(PollingJob {
-            runnable: Box::new(runnable),
-            gc_trace: Some(Box::new(move |gcx| gc_trace_nodes.job_gc_trace(gcx))),
+            job: Box::new(PollingJobImpl {
+                run: runnable,
+                trace: gc_trace_nodes,
+            }),
         });
     }
 
@@ -229,8 +337,10 @@ impl ContextImpl {
         F: Fn(&mut ScopedContext) -> Result<(), i32> + 'static,
     {
         self.oneshot_jobs.push_back(OneshotJob {
-            runnable: Box::new(runnable),
-            gc_trace: Some(Box::new(move |gcx| gc_trace_nodes.job_gc_trace(gcx))),
+            job: Box::new(OneshotJobImpl {
+                run: runnable,
+                trace: gc_trace_nodes,
+            }),
         });
     }
 }

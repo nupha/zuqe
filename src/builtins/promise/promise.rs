@@ -4,7 +4,6 @@
 use std::{
     cell::{Cell, RefCell},
     ptr::NonNull,
-    rc::Rc,
     sync::{Arc, Mutex, Weak},
 };
 
@@ -16,8 +15,8 @@ use crate::{
     builtins::error::js_aggregate_error_constructor,
     context::{ContextImpl, ScopedContext},
     error::JSResult,
-    function::{CallContext, Callback, NativeFunction, js_function_set_properties},
-    object::{JS_PROP_C_W_E, Object, ObjectImpl, PayloadPtr, Promise},
+    function::{CallContext, Callback, FunctionKind, NativeFunction, js_function_name_value},
+    object::{JS_PROP_C_W_E, JSProperty, Object, ObjectImpl, PayloadPtr, Promise},
     runtime::ParkState,
     value::JSValue,
 };
@@ -79,6 +78,31 @@ pub struct PromisePayload {
     /// Note: only useful to debug
     #[deprecated]
     is_handled: bool,
+
+    /// Generation of the last resolving-functions pair that attempted to
+    /// resolve this promise (its `[[AlreadyResolved]]` mark).
+    ///
+    /// A resolving pair carries a strictly increasing generation. The first
+    /// call of a pair records its generation here; any call from that pair — or
+    /// from an older, already-used pair — is then a no-op. This reproduces the
+    /// spec's per-pair `promiseOrEmpty` record (CreateResolvingFunctions) with
+    /// no shared heap allocation: the resolve-thenable job makes a fresh pair
+    /// with a larger generation, so older pairs stay locked out while the new
+    /// one may still settle the promise.
+    #[gc(skip)]
+    resolved_gen: Cell<u32>,
+
+    /// Next generation to hand out to a resolving-functions pair.
+    #[gc(skip)]
+    next_resolve_gen: Cell<u32>,
+
+    /// Index of this promise in `RuntimeImpl::gc_pending_promises`, or
+    /// `usize::MAX` when it is not root-pending. Maintained by
+    /// [`Promise::root_pending`] / [`Promise::unroot_pending`] so settling is
+    /// O(1) instead of a linear scan (n concurrent pending promises would
+    /// otherwise settle in O(n²)).
+    #[gc(skip)]
+    pending_idx: Cell<usize>,
 }
 
 impl Default for PromisePayload {
@@ -88,6 +112,9 @@ impl Default for PromisePayload {
             reactions: [WriteBarrierVec::new(), WriteBarrierVec::new()],
             result: WriteBarrier::new(JSValue::UNDEFINED),
             is_handled: false,
+            resolved_gen: Cell::new(0),
+            next_resolve_gen: Cell::new(0),
+            pending_idx: Cell::new(usize::MAX),
         }
     }
 }
@@ -152,6 +179,28 @@ impl PromisePayload {
     #[deprecated]
     pub(super) const fn set_handled(&mut self, v: bool) {
         self.is_handled = v;
+    }
+
+    /// Hand out a fresh resolving-pair generation. Strictly increasing per
+    /// promise, so a pair made later always outranks one made earlier.
+    #[inline]
+    pub(crate) fn bump_resolve_gen(&self) -> u32 {
+        let g = self.next_resolve_gen.get().wrapping_add(1);
+        self.next_resolve_gen.set(g);
+        g
+    }
+
+    /// Mark resolving pair `pair_gen` as the one that has started resolving.
+    /// Returns `false` when a pair of that generation, or a newer one, already
+    /// did — the `[[AlreadyResolved]]` no-op case.
+    #[inline]
+    pub(crate) fn begin_resolve(&self, pair_gen: u32) -> bool {
+        if self.resolved_gen.get() >= pair_gen {
+            false
+        } else {
+            self.resolved_gen.set(pair_gen);
+            true
+        }
     }
 }
 
@@ -348,7 +397,7 @@ impl Promise {
         // Register in pending_promises so GC never collects a Pending Promise
         // and loses its reactions/settle callbacks.
         if promise.payload().state() == PromiseState::Pending {
-            ctx.rt_mut().gc_pending_promises.push(promise);
+            promise.root_pending(ctx);
         }
 
         Ok(promise)
@@ -534,7 +583,7 @@ impl Promise {
             JobGcTrace2 { a: rr, b: roots },
         );
 
-        ctx.rt_mut().gc_pending_promises.push(promise);
+        promise.root_pending(ctx);
 
         Ok(promise)
     }
@@ -584,7 +633,7 @@ impl Promise {
         // job holds a strong reference), all committers are gone without
         // committing: warn in debug, then end the job to clean up.
         let data = slot.data.clone();
-        let convert_slot = Rc::new(RefCell::new(Some(convert)));
+        let convert_slot = RefCell::new(Some(convert));
 
         Promise::create_with_job_inner(ctx, roots, move |cx, promise, rr| {
             let Some(value) = data.value.lock().unwrap().take() else {
@@ -646,7 +695,7 @@ impl Promise {
         keep_alive: PromiseKeepAlive,
         convert: impl FnOnce(&mut ScopedContext, D) -> JSResult + 'static,
     ) -> Result<Self, i32> {
-        let convert_slot = Rc::new(RefCell::new(Some(convert)));
+        let convert_slot = RefCell::new(Some(convert));
 
         Self::create_with_job_inner(ctx, Vec::new(), move |cx, promise, rr| {
             match rx.try_recv() {
@@ -717,16 +766,22 @@ impl Promise {
         ctx: &mut ScopedContext,
     ) -> Result<[JSValue; 2], i32> {
         let mut resolving_funcs = [JSValue::UNDEFINED, JSValue::UNDEFINED]; // [resolve, reject]
-        let resolved_flag = Rc::new(Cell::new(false));
-        let func_proto = ctx.function_proto();
+        let pair_gen = self.payload().bump_resolve_gen();
+
+        // Shape of a function with `length` and `name` (both configurable) and
+        // this realm's function prototype — the same shape a plain bytecode
+        // function starts from, pre-built once and cached per context so the
+        // two resolving functions need no incremental property transitions.
+        let shape = ctx.function_object_shape(FunctionKind::Normal, false)?;
+        let name_val = js_function_name_value(ctx, Atom::CONST_empty_string)?;
 
         for i in 0..2 {
             let p = PromiseResolvePayload {
                 promise: *self,
-                resolved: resolved_flag.clone(), // flag is shared between two functions
+                pair_gen, // shared between the two functions of this pair
             };
-            let func = ctx.create_instance_with_proto(
-                Some(func_proto),
+            let mut func = ctx.create_instance_with_shape(
+                shape.clone(),
                 PayloadPtr::new(
                     if i == 0 {
                         crate::JS_CLASS_PROMISE_RESOLVE_FUNCTION
@@ -737,7 +792,9 @@ impl Promise {
                 ),
             )?;
 
-            js_function_set_properties(ctx, func, Atom::CONST_empty_string, 1)?;
+            // Slot order follows `function_object_shape`: 0 = length, 1 = name.
+            func.set_prop_slot_non_gc(0, JSProperty::Normal(JSValue::from(1)));
+            func.set_prop_slot(1, JSProperty::Normal(name_val));
             resolving_funcs[i as usize] = func.into();
         }
 
@@ -786,6 +843,36 @@ impl Promise {
     #[inline(always)]
     pub fn result(&self) -> JSValue {
         self.payload().result()
+    }
+
+    /// Add this Pending promise to the runtime's GC root list and record its
+    /// slot, so [`unroot_pending`](Self::unroot_pending) can remove it in O(1).
+    pub(crate) fn root_pending(&self, ctx: &mut ScopedContext) {
+        let idx = ctx.rt().gc_pending_promises.len();
+        ctx.rt_mut().gc_pending_promises.push(*self);
+        self.payload().pending_idx.set(idx);
+    }
+
+    /// Remove this promise from the runtime's GC root list in O(1): `swap_remove`
+    /// then fix the index of the element that moved into the vacated slot.
+    /// A no-op when the promise is not root-pending (already settled).
+    pub(crate) fn unroot_pending(&self, ctx: &mut ScopedContext) {
+        let idx = self.payload().pending_idx.replace(usize::MAX);
+        if idx == usize::MAX {
+            return;
+        }
+        let rt = ctx.rt_mut();
+        debug_assert!(
+            rt.gc_pending_promises
+                .get(idx)
+                .is_some_and(|p| p.gc_node_ptr() == self.gc_node_ptr()),
+            "stale pending_idx {idx} for promise {:p}",
+            self.gc_node_ptr()
+        );
+        rt.gc_pending_promises.swap_remove(idx);
+        if let Some(moved) = rt.gc_pending_promises.get(idx) {
+            moved.payload().pending_idx.set(idx);
+        }
     }
 }
 

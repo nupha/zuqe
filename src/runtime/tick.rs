@@ -6,7 +6,7 @@ use std::time::Instant;
 use gc_lite::GcNode;
 
 use crate::{
-    Exception,
+    Exception, JobTraceRef,
     context::{ContextPtr, ScopedContext},
     microtask::JobState,
 };
@@ -197,8 +197,8 @@ impl RuntimeImpl {
                 //    New oneshot jobs may be queued during execution, so keep
                 //    draining until the queue is empty.
                 if !cx.oneshot_jobs.is_empty() {
-                    while let Some(mut job) = cx.oneshot_jobs.pop_front() {
-                        self.gc_job = job.gc_trace.take(); // hold job gc tracer so GC can trace it during run()
+                    while let Some(job) = cx.oneshot_jobs.pop_front() {
+                        self.gc_job.replace(JobTraceRef::of(&job)); // hold job gc tracer so GC can trace it during run()
                         // Run each microtask in its own GC scope: the temporaries
                         // one job allocates (e.g. async resolve functions /
                         // Promise objects created per `await`) are released when
@@ -207,7 +207,7 @@ impl RuntimeImpl {
                         // each `await` enqueues the next job, an await loop would
                         // accumulate ~unbounded memory. See test262/microtask GC.
                         let res = cx.with_new_scope(|job_cx| job.run(job_cx));
-                        drop(self.gc_job.take()); // release gc tracer
+                        self.gc_job.take(); // release gc tracer
 
                         if res.is_err() {
                             // ES §9.5: a failed one-shot job is dropped and its
@@ -227,14 +227,14 @@ impl RuntimeImpl {
                     //    Skip if interrupt is pending.
                     let num = cx.polling_jobs.len();
                     for _ in 0..num {
-                        let Some(mut job) = cx.polling_jobs.pop_front() else {
+                        let Some(job) = cx.polling_jobs.pop_front() else {
                             break;
                         };
 
                         // put job trace to temp holder and run the job
-                        self.gc_job = job.gc_trace.take();
+                        self.gc_job.replace(crate::microtask::JobTraceRef::of(&job));
                         let res = job.run(cx);
-                        let gc_trace = self.gc_job.take();
+                        self.gc_job.take();
 
                         match res {
                             Ok(JobState::Block) => {
@@ -248,7 +248,6 @@ impl RuntimeImpl {
                                 // re-queued and will be polled again next round (or by
                                 // the next `tick()` caller), so it is never lost.
                                 had_blocked = true;
-                                job.gc_trace = gc_trace;
                                 cx.polling_jobs.push_back(job);
                             }
                             Ok(JobState::Continue) => {
@@ -257,7 +256,6 @@ impl RuntimeImpl {
                                 // must not keep the event loop — and thus the process —
                                 // alive. The job is never lost, so it keeps polling on
                                 // any later round driven by other work.
-                                job.gc_trace = gc_trace;
                                 cx.polling_jobs.push_back(job);
                             }
                             Ok(JobState::Done) => {
