@@ -197,6 +197,7 @@ pub struct RuntimeImpl {
     #[cfg(feature = "gc_generations")]
     pub(crate) gc_minor_freed: usize,
     pub(crate) gc_major_freed: usize,
+    #[cfg(debug_assertions)]
     pub(crate) gc_time_ns: u64,
 
     /// Rooted pending Promises that must survive GC even if no user code holds a reference.
@@ -499,6 +500,7 @@ impl RuntimeImpl {
             #[cfg(feature = "gc_generations")]
             gc_minor_freed: 0,
             gc_major_freed: 0,
+            #[cfg(debug_assertions)]
             gc_time_ns: 0,
             gc_alloc_count: 0,
             gc_alloc_check_interval: GC_ALLOC_CHECK_INTERVAL,

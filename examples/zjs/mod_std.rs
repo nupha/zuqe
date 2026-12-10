@@ -178,14 +178,17 @@ fn js_gc_memory(ctx: &mut ScopedContext, _: CallContext) -> JSResult {
 
 /// Snapshot of the GC counters (diagnostics/baseline scripts).
 fn js_gc_stats(ctx: &mut ScopedContext, _: CallContext) -> JSResult {
-    let (minor_count, major_count, minor_freed, major_freed, time_ns) = {
+    let (minor_count, major_count, minor_freed, major_freed, _time_ns) = {
         let rt = ctx.rt();
         (
             rt.gc_minor_count(),
             rt.gc_major_count(),
             rt.gc_minor_freed(),
             rt.gc_major_freed(),
+            #[cfg(debug_assertions)]
             rt.gc_time_ns(),
+            #[cfg(not(debug_assertions))]
+            0,
         )
     };
     let mut o = ctx.create_base_object()?;
@@ -193,12 +196,14 @@ fn js_gc_stats(ctx: &mut ScopedContext, _: CallContext) -> JSResult {
     o.set_property_str(ctx, "majorCount", JSValue::from(major_count as f64))?;
     o.set_property_str(ctx, "minorFreed", JSValue::from(minor_freed as f64))?;
     o.set_property_str(ctx, "majorFreed", JSValue::from(major_freed as f64))?;
-    o.set_property_str(ctx, "timeNs", JSValue::from(time_ns as f64))?;
     o.set_property_str(
         ctx,
         "generations",
         JSValue::from(cfg!(feature = "gc_generations")),
     )?;
+    #[cfg(debug_assertions)]
+    o.set_property_str(ctx, "timeNs", JSValue::from(_time_ns as f64))?;
+
     Ok(o.into())
 }
 

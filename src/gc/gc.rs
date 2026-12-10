@@ -279,9 +279,14 @@ impl RuntimeImpl {
         self.gc_req = false;
         self.gc_major_count += 1;
         self.gc_major_freed = self.gc_major_freed.saturating_add(freed);
-        self.gc_time_ns = self
-            .gc_time_ns
-            .saturating_add(started.elapsed().as_nanos() as u64);
+
+        #[cfg(debug_assertions)]
+        {
+            self.gc_time_ns = self
+                .gc_time_ns
+                .saturating_add(started.elapsed().as_nanos() as u64);
+        }
+
         freed
     }
 
@@ -747,7 +752,7 @@ impl RuntimeImpl {
     }
 
     /// Cumulative wall time spent in GC collections, in nanoseconds.
-    #[inline(always)]
+    #[cfg(debug_assertions)]
     pub const fn gc_time_ns(&self) -> u64 {
         self.gc_time_ns
     }
