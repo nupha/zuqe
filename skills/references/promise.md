@@ -41,8 +41,12 @@ arrives.
 
 ### 3.1 Poll on the JS thread: `create_with_job`
 
-`Promise::create_with_job(ctx, keep_alive, job)` creates a Promise driven by a
-polling job that runs on the JS thread during the event loop.
+`Promise::create_with_job(ctx, keep_alive, roots, job)` creates a Promise driven
+by a polling job that runs on the JS thread during the event loop.
+
+`roots` are JS values the job closure captured as raw handles (a callback it
+will call, say); the engine keeps them marked for as long as the job lives.
+Pass `Vec::new()` when the job captures none.
 
 `keep_alive` controls liveness while the job is waiting (`Ok(None)`):
 `PromiseKeepAlive::Always` keeps the loop alive; `PromiseKeepAlive::WhileObserved`

@@ -465,23 +465,14 @@ impl Promise {
     ///  - None - job need to be run again.
     ///  - Err(err) - reject promise with err.
     ///
-    /// `keep_alive` controls whether a waiting (not-yet-settled) Promise keeps
-    /// the event loop alive when it is not observed (`await` / `.then()`).
-    pub fn create_with_job(
-        ctx: &mut ScopedContext,
-        keep_alive: PromiseKeepAlive,
-        job: impl Fn(&mut ScopedContext) -> Result<Option<JSValue>, i32> + 'static,
-    ) -> Result<Self, i32> {
-        Self::create_with_job_roots(ctx, keep_alive, Vec::new(), job)
-    }
-
-    /// [`create_with_job`](Self::create_with_job) with extra GC roots.
-    ///
     /// `roots` are JS values the `job` closure captured as raw handles (a
     /// callback it will call, say). Nothing else references them once the
     /// creating call returns, so the engine marks them on every collection for
     /// as long as the job lives.
-    pub fn create_with_job_roots(
+    ///
+    /// `keep_alive` controls whether a waiting (not-yet-settled) Promise keeps
+    /// the event loop alive when it is not observed (`await` / `.then()`).
+    pub fn create_with_job(
         ctx: &mut ScopedContext,
         keep_alive: PromiseKeepAlive,
         roots: Vec<JSValue>,

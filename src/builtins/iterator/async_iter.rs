@@ -359,6 +359,7 @@ fn js_async_iterator_next(ctx: &mut ScopedContext, cc: CallContext) -> JSResult 
         let promise = Promise::create_with_job(
             ctx,
             crate::builtins::promise::PromiseKeepAlive::Always,
+            Vec::new(),
             move |cx| {
                 let result = make_iterator_next_result(cx, JSValue::UNDEFINED, true)?;
                 Ok(Some(result))
@@ -371,6 +372,7 @@ fn js_async_iterator_next(ctx: &mut ScopedContext, cc: CallContext) -> JSResult 
         let promise = Promise::create_with_job(
             ctx,
             crate::builtins::promise::PromiseKeepAlive::Always,
+            Vec::new(),
             move |cx| {
                 let result = make_iterator_next_result(cx, JSValue::UNDEFINED, true)?;
                 Ok(Some(result))
@@ -392,6 +394,7 @@ fn js_async_iterator_next(ctx: &mut ScopedContext, cc: CallContext) -> JSResult 
             let promise = Promise::create_with_job(
                 ctx,
                 crate::builtins::promise::PromiseKeepAlive::Always,
+                Vec::new(),
                 move |cx| {
                     fetcher.try_fetch(cx).and_then(|s| {
                         let ret = match s {
