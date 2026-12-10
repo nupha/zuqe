@@ -469,6 +469,64 @@ mod tests {
         Ok(())
     }
 
+    /// Task 341: a job that returns Again and sets a poll hint must be woken by
+    /// the deadline waker (no external wake), so the loop makes progress.
+    #[test]
+    fn poll_hint_deadline_wakes_blocked_job() -> Result<(), i32> {
+        use crate::microtask::JobState;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU32, Ordering},
+        };
+
+        let mut rt = Runtime::create()?;
+        let wake = rt.wake_handle();
+        // Deadline waker simulates the host timer: wake the loop when the deadline is due.
+        (*rt).set_deadline_waker(Arc::new(move |_at| {
+            wake.wake();
+        }));
+        let mut ctx = rt.create_context(ScopedContext::ECMA_CONTEXT_SETUP)?;
+
+        let hits = Arc::new(AtomicU32::new(0));
+        ctx.with_root_scope(|mut cx| {
+            let hits = Arc::clone(&hits);
+            cx.queue_job(
+                move |cx| {
+                    let n = hits.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        // Ask to be polled again after 5ms, then park (no external wake).
+                        cx.set_poll_hint(
+                            std::time::Instant::now() + std::time::Duration::from_millis(5),
+                        );
+                        Ok(JobState::Block)
+                    } else {
+                        Ok(JobState::Done)
+                    }
+                },
+                Vec::<JSValue>::new(),
+            );
+        });
+
+        let st1 = rt.tick();
+        assert!(
+            matches!(st1, TickStatus::Park(Some(_))),
+            "expected Park(Some), got {:?}",
+            st1
+        );
+        // deadline_waker already called wake(); next tick should run the job again.
+        let st2 = rt.tick();
+        assert!(
+            matches!(st2, TickStatus::Progress | TickStatus::Idle),
+            "expected Progress/Idle, got {:?}",
+            st2
+        );
+        assert!(
+            hits.load(Ordering::SeqCst) >= 2,
+            "job should have been polled again after deadline"
+        );
+        Ok(())
+    }
+
     /// 回归：`Atomics.waitAsync` 的 pending 计数是 per-runtime 的。
     ///
     /// 旧实现用进程级 `WAIT_ASYNC_COUNT`:A runtime 挂起的 waitAsync 会让
