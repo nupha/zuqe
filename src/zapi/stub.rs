@@ -1522,6 +1522,12 @@ unsafe extern "C" fn zapi_get_runtime(env: ZqRawCtx) -> *mut ZqRuntime {
     ctx.rt() as *const crate::RuntimeImpl as *mut ZqRuntime
 }
 
+unsafe extern "C" fn zapi_set_poll_hint(env: ZqRawCtx, ms: u64) {
+    let ctx = unsafe { ctx_from_env(env) };
+    let at = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+    ctx.set_poll_hint(at);
+}
+
 /// Owns a zapi job's opaque `data` for as long as the job sits in the queue.
 /// Whether the job runs to completion (Done/Err) or is discarded when the
 /// runtime tears the queue down, the host drops this guard and `drop_fn`
@@ -2548,6 +2554,9 @@ pub(crate) fn new_zapi() -> Box<ZqApi> {
         result_slot_take: zapi_result_slot_take,
         create_promise_with_job: zapi_create_promise_with_job,
         create_promise_with_result: zapi_create_promise_with_result,
+
+        // ── event-loop poll hint ──
+        set_poll_hint: zapi_set_poll_hint,
     })
 }
 
