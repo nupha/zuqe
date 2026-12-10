@@ -82,7 +82,7 @@ use crate::{
     class::{ClassDef, ClassID, static_class_count},
     object::{
         ArrayBuffer, DataView, JS_GPN_STR_OR_INT_MASK, JS_GPN_SYMBOL_MASK, JS_PROP_CONFIGURABLE,
-        JS_PROP_ENUMERABLE, JS_PROP_GETSET, JS_PROP_THROW, JS_PROP_WRITABLE, PayloadPtr,
+        JS_PROP_ENUMERABLE, JS_PROP_GETSET, JS_PROP_THROW, JS_PROP_WRITABLE, PayloadPtr, Promise,
         ThrowPolicy, TypedArray,
     },
 };
@@ -1419,6 +1419,18 @@ struct ZapiJobPoll {
     data: *mut c_void,
 }
 
+impl ZapiJobPoll {
+    /// Run the extension's poll callback. Calling a method (rather than reading
+    /// the `poll` / `data` fields directly) makes the job closure capture the
+    /// whole guard: disjoint closure capture would otherwise take only those
+    /// two scalars, dropping the guard — and running `drop_poll_data` — when
+    /// the creating function returns, while the queued job still polls the
+    /// freed data.
+    fn poll_once(&self, env: ZqRawCtx, out: &mut ZqRawValue) -> i32 {
+        unsafe { (self.poll)(env, self.data, out) }
+    }
+}
+
 impl Drop for ZapiJobPoll {
     fn drop(&mut self) {
         unsafe { (self.drop_poll_data)(self.data) };
@@ -1455,36 +1467,28 @@ unsafe extern "C" fn zapi_create_promise_with_job(
             .collect()
     };
 
-    match crate::builtins::promise::Promise::create_with_job_poll(
-        ctx,
-        roots,
-        zapi_keep_alive(keep_alive),
-        move |cx| {
-            let env = cx as *mut ScopedContext as ZqRawCtx;
-            let mut out = 0u64;
-            // `state` is captured by the closure and dropped when the job ends,
-            // which runs `drop_poll_data` exactly once.
-            let code = unsafe { (state.poll)(env, state.data, &mut out) };
-            let value = || JSValue(out, std::marker::PhantomData);
-            match code {
-                zuqe_zapi::ffi::ZQ_JOB_RESOLVE => {
-                    Ok(crate::builtins::promise::PromisePoll::Fulfil(value()))
-                }
-                zuqe_zapi::ffi::ZQ_JOB_PENDING => {
-                    Ok(crate::builtins::promise::PromisePoll::Pending)
-                }
-                // The reject value is handed over directly: it may have been
-                // produced on an earlier tick, and routing it through a thrown
-                // exception would lose it to a collection in between.
-                zuqe_zapi::ffi::ZQ_JOB_REJECT => {
-                    Ok(crate::builtins::promise::PromisePoll::Reject(value()))
-                }
-                // An unknown code falls back to the pending exception, so the
-                // Promise still settles rather than being stranded.
-                _ => Err(-1),
+    match Promise::create_with_job_poll(ctx, roots, zapi_keep_alive(keep_alive), move |cx| {
+        let env = cx as *mut ScopedContext as ZqRawCtx;
+        let mut out = 0u64;
+        // Dropped with the job, so `drop_poll_data` runs exactly once.
+        let code = state.poll_once(env, &mut out);
+        let value = || JSValue(out, std::marker::PhantomData);
+        match code {
+            zuqe_zapi::ffi::ZQ_JOB_RESOLVE => {
+                Ok(crate::builtins::promise::PromisePoll::Fulfil(value()))
             }
-        },
-    ) {
+            zuqe_zapi::ffi::ZQ_JOB_PENDING => Ok(crate::builtins::promise::PromisePoll::Pending),
+            // The reject value is handed over directly: it may have been
+            // produced on an earlier tick, and routing it through a thrown
+            // exception would lose it to a collection in between.
+            zuqe_zapi::ffi::ZQ_JOB_REJECT => {
+                Ok(crate::builtins::promise::PromisePoll::Reject(value()))
+            }
+            // An unknown code falls back to the pending exception, so the
+            // Promise still settles rather than being stranded.
+            _ => Err(-1),
+        }
+    }) {
         Ok(p) => JSValue::from(p).0,
         Err(_) => ZQ_API_TABLE.const_values[zuqe_zapi::ffi::ZQ_CONST_VALUE_SLOT_EXCEPTION],
     }
@@ -3458,6 +3462,106 @@ mod async_iterator_tests {
             assert_eq!(RETURN_CALLS.load(Ordering::SeqCst), 1);
             Ok::<(), i32>(())
         })?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod promise_job_poll_tests {
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use zuqe_zapi::ffi::{ZQ_CONST_VALUE_SLOT_EXCEPTION, ZQ_JOB_PENDING, ZQ_JOB_RESOLVE};
+
+    use crate::{JSValue, Runtime, ScopedContext};
+
+    use super::{ZQ_API_TABLE, ZqRawCtx, ZqRawValue, zapi_create_promise_with_job};
+
+    static POLL_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static DROP_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn test_poll(_: ZqRawCtx, _: *mut c_void, out: *mut ZqRawValue) -> i32 {
+        assert_eq!(
+            DROP_CALLS.load(Ordering::SeqCst),
+            0,
+            "the extension's poll state was released while the job was still polling"
+        );
+        if POLL_CALLS.fetch_add(1, Ordering::SeqCst) == 0 {
+            return ZQ_JOB_PENDING;
+        }
+        unsafe { *out = JSValue::UNDEFINED.0 };
+        ZQ_JOB_RESOLVE
+    }
+
+    unsafe extern "C" fn test_drop(_: *mut c_void) {
+        DROP_CALLS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The guard owning the extension's poll state must live exactly as long as
+    /// the queued job. Reading only the `poll` / `data` fields used to let
+    /// disjoint closure capture take those two scalars, so the guard was dropped
+    /// when `zapi_create_promise_with_job` returned — freeing the extension's
+    /// state before the first tick and leaving the job to poll freed memory
+    /// (UAF; observed as a crash on macOS and a wedged event loop on Windows).
+    #[test]
+    fn poll_state_is_dropped_with_the_job() -> Result<(), i32> {
+        POLL_CALLS.store(0, Ordering::SeqCst);
+        DROP_CALLS.store(0, Ordering::SeqCst);
+
+        let mut rt = Runtime::create()?;
+        let mut ctx = rt.create_context(|cx| {
+            ScopedContext::ECMA_CONTEXT_SETUP(cx)?;
+            Ok(())
+        })?;
+
+        ctx.with_new_scope(|cx| {
+            let env = cx as *mut ScopedContext as ZqRawCtx;
+            let raw = unsafe {
+                zapi_create_promise_with_job(
+                    env,
+                    zuqe_zapi::ffi::ZQ_PROMISE_KEEPALIVE_ALWAYS,
+                    test_poll,
+                    test_drop,
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    0,
+                )
+            };
+            assert_ne!(
+                raw, ZQ_API_TABLE.const_values[ZQ_CONST_VALUE_SLOT_EXCEPTION],
+                "promise_with_job creation failed"
+            );
+            Ok::<(), i32>(())
+        })?;
+
+        assert_eq!(
+            DROP_CALLS.load(Ordering::SeqCst),
+            0,
+            "the poll state was released when the creating call returned"
+        );
+
+        rt.tick();
+        assert_eq!(POLL_CALLS.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            DROP_CALLS.load(Ordering::SeqCst),
+            0,
+            "the poll state was released while the job was still queued"
+        );
+
+        rt.tick();
+        assert_eq!(POLL_CALLS.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            DROP_CALLS.load(Ordering::SeqCst),
+            1,
+            "the poll state must be released exactly once when the job ends"
+        );
+
+        rt.tick();
+        assert_eq!(
+            DROP_CALLS.load(Ordering::SeqCst),
+            1,
+            "the poll state was released more than once"
+        );
         Ok(())
     }
 }

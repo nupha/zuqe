@@ -502,7 +502,7 @@ impl Promise {
     /// The reject value travels as a value rather than as a thrown exception,
     /// so a poll that produced it on an earlier tick cannot lose it to a
     /// collection between the two steps.
-    pub fn create_with_job_poll<J>(
+    pub(crate) fn create_with_job_poll<J>(
         ctx: &mut ScopedContext,
         roots: Vec<JSValue>,
         keep_alive: PromiseKeepAlive,
