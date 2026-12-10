@@ -2805,6 +2805,24 @@ mod class_registration_tests {
         Ok(())
     }
 
+    /// `zapi_set_poll_hint` forwards the millisecond delay to the context's
+    /// park deadline (task 341).
+    #[test]
+    fn zapi_set_poll_hint_sets_context_deadline() -> Result<(), i32> {
+        let _lock = REG_LOCK.lock().unwrap();
+        let mut rt = Runtime::create()?;
+        let mut ctx = rt.create_context(ScopedContext::ECMA_CONTEXT_SETUP)?;
+
+        let before = std::time::Instant::now();
+        ctx.with_root_scope(|mut scope| {
+            let env = &mut scope as *mut ScopedContext as ZqRawCtx;
+            unsafe { super::zapi_set_poll_hint(env, 5) };
+            let hint = scope.poll_hint.get().expect("a hint must be recorded");
+            assert!(hint >= before + std::time::Duration::from_millis(5));
+        });
+        Ok(())
+    }
+
     /// `payload_type_name` is set on user class via the macro.
     #[test]
     #[cfg(debug_assertions)]
