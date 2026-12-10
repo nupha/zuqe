@@ -65,8 +65,9 @@ queue.
 Every `create_with_*` helper is a polling job behind the scenes.
 `create_with_job` creates a pending Promise plus resolve/reject functions, then
 queues a polling job; the closure returns `Ok(Some(v))` (settle), `Ok(None)`
-(`Block`), or `Err(code)` (reject with the current exception). The job's
-resolving functions are traced via `JobGcTrace2`.
+(`Block`), `Ok(PromisePoll::Reject(v))` (reject with a value already in hand),
+or `Err(code)` (reject with the current exception). The job's resolving
+functions are traced via `JobGcTrace2`.
 
 `create_with_receiver` and `create_with_channel` wrap `create_with_job` around a
 `WakeReceiver<D>`; the runtime polls `try_recv()` on the JS thread and calls the

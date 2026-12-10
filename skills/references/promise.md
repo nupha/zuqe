@@ -52,10 +52,14 @@ Pass `Vec::new()` when the job captures none.
 `PromiseKeepAlive::Always` keeps the loop alive; `PromiseKeepAlive::WhileObserved`
 keeps it alive only while the Promise is observed (`await` / `.then()`).
 
-The job returns:
+The job reports its outcome either as `Option<JSValue>` or, when it must hand
+back a rejection value it already holds, as an explicit `PromisePoll`:
 
 - `Ok(Some(value))` — fulfill the Promise with `value` and finish the job.
 - `Ok(None)` — no result yet; keep the job registered and poll again later.
+- `Ok(PromisePoll::Reject(value))` — reject the Promise with `value`. The reject
+  value travels as a value, not as a thrown exception, so it survives being
+  produced on one tick and delivered on the next.
 - `Err(code)` — fail the job; the Promise is rejected with the pending exception
   (the job should have set one on `ctx`).
 

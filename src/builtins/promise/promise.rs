@@ -65,6 +65,15 @@ pub enum PromisePoll {
     Reject(JSValue),
 }
 
+impl From<Option<JSValue>> for PromisePoll {
+    fn from(value: Option<JSValue>) -> Self {
+        match value {
+            Some(v) => Self::Fulfil(v),
+            None => Self::Pending,
+        }
+    }
+}
+
 #[derive(Debug, GcTrace)]
 pub struct PromisePayload {
     #[gc(skip)]
@@ -460,10 +469,11 @@ impl Promise {
 
     /// Create Promise with background polling job.
     ///
-    /// The `job` function could return:
-    ///  - Some(value) - resolve promise with value.
-    ///  - None - job need to be run again.
-    ///  - Err(err) - reject promise with err.
+    /// The `job` function reports each poll's outcome either as
+    /// `Option<JSValue>` (`Some(value)` fulfils, `None` runs the job again) or,
+    /// when it must reject with a value it already holds, as an explicit
+    /// [`PromisePoll`]. `Err(code)` rejects with the pending exception, so a
+    /// `?` on a failing call keeps its old meaning.
     ///
     /// `roots` are JS values the `job` closure captured as raw handles (a
     /// callback it will call, say). Nothing else references them once the
@@ -472,62 +482,42 @@ impl Promise {
     ///
     /// `keep_alive` controls whether a waiting (not-yet-settled) Promise keeps
     /// the event loop alive when it is not observed (`await` / `.then()`).
-    pub fn create_with_job(
+    pub fn create_with_job<J, R>(
         ctx: &mut ScopedContext,
         keep_alive: PromiseKeepAlive,
         roots: Vec<JSValue>,
-        job: impl Fn(&mut ScopedContext) -> Result<Option<JSValue>, i32> + 'static,
-    ) -> Result<Self, i32> {
-        Self::create_with_job_poll(ctx, roots, keep_alive, move |cx| match job(cx) {
-            Ok(Some(v)) => Ok(PromisePoll::Fulfil(v)),
-            Ok(None) => Ok(PromisePoll::Pending),
-            // A `?`-style failure keeps its old meaning: the pending exception
-            // becomes the rejection reason.
-            Err(code) => Err(code),
-        })
-    }
-
-    /// Poll-driven constructor whose job reports all three outcomes directly:
-    /// a value to fulfil, "nothing yet", or a value to **reject** with.
-    ///
-    /// The reject value travels as a value rather than as a thrown exception,
-    /// so a poll that produced it on an earlier tick cannot lose it to a
-    /// collection between the two steps.
-    pub(crate) fn create_with_job_poll<J>(
-        ctx: &mut ScopedContext,
-        roots: Vec<JSValue>,
-        keep_alive: PromiseKeepAlive,
         job: J,
     ) -> Result<Self, i32>
     where
-        J: Fn(&mut ScopedContext) -> Result<PromisePoll, i32> + 'static,
+        J: Fn(&mut ScopedContext) -> Result<R, i32> + 'static,
+        R: Into<PromisePoll>,
     {
         Self::create_with_job_inner(ctx, roots, move |cx, promise, rr| match job(cx) {
-            Ok(PromisePoll::Fulfil(v)) => {
-                rr[0].call(cx, JSValue::UNDEFINED, std::slice::from_ref(&v))?;
-                Ok(JobState::Done)
-            }
-            Ok(PromisePoll::Pending) => {
-                let wait = match keep_alive {
-                    PromiseKeepAlive::Always => JobState::Block,
-                    PromiseKeepAlive::WhileObserved => {
-                        if promise.payload().has_reactions() {
-                            JobState::Block
-                        } else {
-                            JobState::Continue
+            Ok(outcome) => match outcome.into() {
+                PromisePoll::Fulfil(v) => {
+                    rr[0].call(cx, JSValue::UNDEFINED, std::slice::from_ref(&v))?;
+                    Ok(JobState::Done)
+                }
+                PromisePoll::Pending => {
+                    let wait = match keep_alive {
+                        PromiseKeepAlive::Always => JobState::Block,
+                        PromiseKeepAlive::WhileObserved => {
+                            if promise.payload().has_reactions() {
+                                JobState::Block
+                            } else {
+                                JobState::Continue
+                            }
                         }
-                    }
-                };
-                Ok(wait)
-            }
-            Ok(PromisePoll::Reject(v)) => {
-                rr[1].call(cx, JSValue::UNDEFINED, std::slice::from_ref(&v))?;
-                Ok(JobState::Done)
-            }
-            Err(code) => {
-                // Settlement still happens in `create_with_job_inner`.
-                Err(code)
-            }
+                    };
+                    Ok(wait)
+                }
+                PromisePoll::Reject(v) => {
+                    rr[1].call(cx, JSValue::UNDEFINED, std::slice::from_ref(&v))?;
+                    Ok(JobState::Done)
+                }
+            },
+            // Settlement still happens in `create_with_job_inner`.
+            Err(code) => Err(code),
         })
     }
 

@@ -79,6 +79,7 @@ use crate::{
     JS_CLASS_UINT8C_ARRAY, JS_CLASS_UINT16_ARRAY, JS_CLASS_UINT32_ARRAY, JSValue, JSValueTag,
     ScopedContext,
     atom::AtomKind,
+    builtins::promise::PromisePoll,
     class::{ClassDef, ClassID, static_class_count},
     object::{
         ArrayBuffer, DataView, JS_GPN_STR_OR_INT_MASK, JS_GPN_SYMBOL_MASK, JS_PROP_CONFIGURABLE,
@@ -1467,23 +1468,19 @@ unsafe extern "C" fn zapi_create_promise_with_job(
             .collect()
     };
 
-    match Promise::create_with_job_poll(ctx, roots, zapi_keep_alive(keep_alive), move |cx| {
+    match Promise::create_with_job(ctx, zapi_keep_alive(keep_alive), roots, move |cx| {
         let env = cx as *mut ScopedContext as ZqRawCtx;
         let mut out = 0u64;
         // Dropped with the job, so `drop_poll_data` runs exactly once.
         let code = state.poll_once(env, &mut out);
         let value = || JSValue(out, std::marker::PhantomData);
         match code {
-            zuqe_zapi::ffi::ZQ_JOB_RESOLVE => {
-                Ok(crate::builtins::promise::PromisePoll::Fulfil(value()))
-            }
-            zuqe_zapi::ffi::ZQ_JOB_PENDING => Ok(crate::builtins::promise::PromisePoll::Pending),
+            zuqe_zapi::ffi::ZQ_JOB_RESOLVE => Ok(PromisePoll::Fulfil(value())),
+            zuqe_zapi::ffi::ZQ_JOB_PENDING => Ok(PromisePoll::Pending),
             // The reject value is handed over directly: it may have been
             // produced on an earlier tick, and routing it through a thrown
             // exception would lose it to a collection in between.
-            zuqe_zapi::ffi::ZQ_JOB_REJECT => {
-                Ok(crate::builtins::promise::PromisePoll::Reject(value()))
-            }
+            zuqe_zapi::ffi::ZQ_JOB_REJECT => Ok(PromisePoll::Reject(value())),
             // An unknown code falls back to the pending exception, so the
             // Promise still settles rather than being stranded.
             _ => Err(-1),
