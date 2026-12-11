@@ -447,25 +447,18 @@ impl Array {
             return Ok(());
         }
 
-        // fast path
-        if obj.is_fast_array()
+        // fast path: only for the default comparison. A user `cmp` can run
+        // arbitrary code that restructures the array (e.g. define a
+        // non-configurable element on a hole), which the raw payload access
+        // below cannot observe; the slow path re-reads `obj` every step.
+        if cmp.is_none()
+            && obj.is_fast_array()
             && let Some(arr_data) = obj.as_Array_mut().map(|a| a.payload_mut())
         {
             let length = arr_data.len();
             debug_assert!(length <= arr_len as usize);
 
-            if let Some(cmp) = cmp {
-                let mut slots = arr_data
-                    .values()
-                    .iter()
-                    .filter(|v| !v.is_undefined())
-                    .copied()
-                    .try_collect::<Vec<JSValue>>()
-                    .map_err(|_| ctx.throw_out_of_memory())?;
-
-                sort_values_by(ctx, &mut slots, cmp)?;
-                arr_data.rebuild(slots.into_iter(), length);
-            } else {
+            {
                 let mut slots = Vec::<(JSValue, StringData)>::new();
                 slots
                     .try_reserve_exact(length)

@@ -356,12 +356,15 @@ impl FunctionDef {
             );
             scope_level = top.scope_level;
 
-            if is_continue && top.label_cont != -1 && (label.is_null() || top.label_name == label) {
+            if is_continue && top.label_cont != -1 && (label.is_null() || top.matches_label(label))
+            {
                 // continue stays inside the same block
                 self.emit_goto(OpCode::GOTO, top.label_cont, last_line_num, last_line_pos);
                 return Ok(());
             }
-            if !is_continue && top.label_break != -1 && (label.is_null() || top.label_name == label)
+            if !is_continue
+                && top.label_break != -1
+                && (label.is_null() || top.matches_label(label))
             {
                 self.emit_goto(OpCode::GOTO, top.label_break, last_line_num, last_line_pos);
                 return Ok(());

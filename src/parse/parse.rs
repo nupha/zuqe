@@ -496,6 +496,12 @@ impl<'s> JSParseState<'s> {
                     || self.token_is_pseudo_keyword(Atom::CONST_yield))
             {
                 TokenKind::OF
+            } else if self.token.kind == TokenKind::TEMPLATE
+                && self.token.data.string_sep().unwrap() != '`' as i32
+            {
+                // inside a template substitution `${ ... }`: an expression
+                // starts here, so a following `/` may open a regexp.
+                TokenKind::Char('(')
             } else {
                 self.token.kind
             };
@@ -554,6 +560,7 @@ const fn is_regexp_syntax(tok: TokenKind) -> bool {
         tok,
         TokenKind::NUMBER
             | TokenKind::STRING
+            | TokenKind::TEMPLATE
             | TokenKind::REGEXP
             | TokenKind::DEC
             | TokenKind::INC

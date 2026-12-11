@@ -202,6 +202,9 @@ impl<'s> JSParseState<'s> {
                     if rest {
                         fd1.emit_op(OpCode::REST, self.last_line_num, self.last_line_pos);
                         fd1.emit_u16(fd1.args.len() as _);
+                        // a rest parameter with a pattern binding is not
+                        // counted in ExpectedArgumentCount (function length)
+                        has_opt_arg = true;
                     } else {
                         // unnamed arg for destructuring
                         let idx = fd1.add_arg(self.ctx(), Atom::NULL)? as i32;

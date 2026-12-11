@@ -257,6 +257,28 @@ impl ObjectImpl {
             debug_assert!(idx < u32::MAX, "array length<=u32::MAX, so idx<u32::MAX");
 
             if idx + 1 > cur_len as u32 {
+                // ArraySetLength is only attempted when the index property can
+                // actually be created: on a non-extensible object the exotic
+                // [[DefineOwnProperty]] must reject without touching `length`.
+                if !arr_obj.flags().extensible() {
+                    let idx_prop = Atom::new_i64(cx, idx as i64);
+                    let has = match idx_prop {
+                        Ok(a) => arr_obj.has_own_property(cx, a),
+                        Err(e) => Err(e),
+                    };
+                    match has {
+                        Ok(false) => {
+                            return Some(if cx.rt().can_throw(flags) {
+                                Err(cx.throw_type_error("object is not extensible"))
+                            } else {
+                                Ok(false)
+                            });
+                        }
+                        Ok(true) => {}
+                        Err(e) => return Some(Err(e)),
+                    }
+                }
+
                 // first prop must be `length`
                 let prs_flags = arr_obj
                     .shape()

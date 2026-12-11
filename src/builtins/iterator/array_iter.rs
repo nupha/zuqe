@@ -116,6 +116,11 @@ pub(crate) fn js_array_iterator_next(
         return Ok(JSValue::UNDEFINED);
     }
 
+    // §%ArrayIteratorPrototype%.next: read [[ArrayLikeNextIndex]] (step 6)
+    // BEFORE getting the length (step 9) — the length getter may run user code
+    // that re-enters this iterator and advances the index.
+    let idx = it.index();
+
     // eval array length
     let len = if let Ok(tao) = TypedArray::try_from(obj) {
         // is typed array
@@ -131,7 +136,6 @@ pub(crate) fn js_array_iterator_next(
         it.value().get_length_prop(ctx)? as u32
     };
 
-    let idx = it.index();
     if idx >= len {
         it.set_value(JSValue::UNDEFINED);
         *state = IteratorState::Done;
@@ -139,7 +143,10 @@ pub(crate) fn js_array_iterator_next(
     }
 
     *state = IteratorState::NotDone;
-    it.inc_index();
+    // Set the next index from the value read above (step 11): the length getter
+    // may have re-entered this iterator and advanced the index, so an
+    // increment would double-count.
+    it.set_index(idx + 1);
 
     match it.kind {
         JSIteratorKindEnum::JS_ITERATOR_KIND_KEY => Ok(JSValue::from(idx)),

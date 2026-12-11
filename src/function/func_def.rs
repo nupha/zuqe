@@ -411,6 +411,12 @@ pub struct BlockEnv {
     /// do not clone the atom for this field.
     pub label_name: Atom,
 
+    /// Additional label names attached to the same statement (a label set,
+    /// e.g. `a: b: for (...)`): `continue`/`break` may target any of them.
+    /// Points into the parser's label list, valid while the entry is on stack.
+    pub label_aliases: *const Atom,
+    pub label_alias_count: u32,
+
     /// -1 if none
     pub label_break: i32,
     /// -1 if none
@@ -424,11 +430,45 @@ pub struct BlockEnv {
     pub has_iterator: bool,
 }
 
+impl BlockEnv {
+    /// A break entry carrying `labels` as its label set: the last label is the
+    /// main name, all of them (including it) are aliases. `labels` must outlive
+    /// the entry (the aliases field borrows its storage). Callers fill in the
+    /// target labels / drop count via struct update syntax.
+    #[inline]
+    pub(crate) fn from_labels(labels: &[Atom]) -> Self {
+        Self {
+            label_name: labels.last().copied().unwrap_or(Atom::NULL),
+            label_aliases: labels.as_ptr(),
+            label_alias_count: labels.len() as u32,
+            ..Default::default()
+        }
+    }
+
+    /// whether `label` names this entry (its main name or one of its aliases).
+    #[inline]
+    pub fn matches_label(&self, label: Atom) -> bool {
+        if self.label_name == label {
+            return true;
+        }
+        if self.label_alias_count != 0 && !self.label_aliases.is_null() {
+            let aliases = unsafe {
+                std::slice::from_raw_parts(self.label_aliases, self.label_alias_count as usize)
+            };
+            return aliases.contains(&label);
+        }
+        false
+    }
+}
+
 impl Default for BlockEnv {
     fn default() -> Self {
         Self {
             prev: std::ptr::null_mut(),
             label_name: Atom::NULL,
+
+            label_aliases: std::ptr::null(),
+            label_alias_count: 0,
 
             label_break: -1,
             label_cont: -1,

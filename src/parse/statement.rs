@@ -50,16 +50,21 @@ impl<'s> JSParseState<'s> {
 
     #[inline(never)]
     pub(super) fn parse_stmt_or_decl(&mut self, decl_mask: i32) -> Result<(), i32> {
-        let mut label_name = Atom::NULL;
+        // Labels chained in front of a statement (`a: b: for (...)`) all belong
+        // to that statement's label set: a `continue` may target any of them.
+        // Each label gets its own break entry (break always targets it), and the
+        // entries are collected here; when the chain ends at an iteration
+        // statement their `label_cont` is patched to the loop's continue target.
+        let mut labels: Vec<Atom> = Vec::new();
 
-        // specific label handling
-        // XXX: support multiple labels on loop statements
-        if is_label(self) {
-            label_name = self.token.atom().unwrap();
+        while is_label(self) {
+            let label_name = self.token.atom().unwrap();
 
             let mut be = self.cur_func().top_break;
             while !be.is_null() {
-                if unsafe { (*be).label_name.eq(&label_name) } {
+                if unsafe { (*be).label_name.eq(&label_name) }
+                    || unsafe { (*be).matches_label(label_name) }
+                {
                     return Err(self.throw_syntax_error("duplicate label name"));
                 }
                 be = unsafe { (*be).prev };
@@ -68,35 +73,48 @@ impl<'s> JSParseState<'s> {
             self.next_token()?;
             self.parse_expect(TokenKind::Char(':'))?;
 
-            if !matches!(
-                self.token.kind,
-                TokenKind::FOR | TokenKind::DO | TokenKind::WHILE
-            ) {
-                // labelled regular statement
-                let label_break = self.cur_func_mut().add_label().map_or(-1, |l| l as i32);
-                let mut break_entry = BlockEnv {
-                    label_name,
-                    label_break,
-                    ..Default::default()
-                };
-                self.cur_func_mut().push_break_entry(&mut break_entry);
-
-                self.parse_stmt_or_decl(
-                    if !self.cur_func().attrs.exec_mode.contains(ExecMode::STRICT)
-                        && (decl_mask & DECL_MASK_FUNC_WITH_LABEL) != 0
-                    {
-                        DECL_MASK_FUNC | DECL_MASK_FUNC_WITH_LABEL
-                    } else {
-                        0
-                    },
-                )?;
-
-                self.emit_label(label_break);
-
-                self.cur_func_mut().pop_break_entry();
-                return Ok(());
+            // keep collecting while the label chain continues; the whole set is
+            // then attached to the statement below (a label set).
+            if is_label(self)
+                || matches!(
+                    self.token.kind,
+                    TokenKind::FOR | TokenKind::DO | TokenKind::WHILE
+                )
+            {
+                labels.push(label_name);
+                continue;
             }
+
+            // labelled regular statement: the entry is pushed here and popped
+            // after the statement, so it stays valid for the whole recursion.
+            let label_break = self.cur_func_mut().add_label().map_or(-1, |l| l as i32);
+            let label_aliases = labels.clone();
+            let mut break_entry = BlockEnv {
+                label_name,
+                label_aliases: label_aliases.as_ptr(),
+                label_alias_count: label_aliases.len() as u32,
+                label_break,
+                ..Default::default()
+            };
+            self.cur_func_mut().push_break_entry(&mut break_entry);
+
+            self.parse_stmt_or_decl(
+                if !self.cur_func().attrs.exec_mode.contains(ExecMode::STRICT)
+                    && (decl_mask & DECL_MASK_FUNC_WITH_LABEL) != 0
+                {
+                    DECL_MASK_FUNC | DECL_MASK_FUNC_WITH_LABEL
+                } else {
+                    0
+                },
+            )?;
+
+            self.emit_label(label_break);
+
+            self.cur_func_mut().pop_break_entry();
+            return Ok(());
         }
+
+        let label_name = labels.last().copied().unwrap_or(Atom::NULL);
 
         let mut todo: Option<TodoState> = None;
 
@@ -139,13 +157,13 @@ impl<'s> JSParseState<'s> {
                 stmt_if(self)?;
             }
             TokenKind::WHILE => {
-                stmt_while(self, label_name)?;
+                stmt_while(self, &labels)?;
             }
             TokenKind::DO => {
-                stmt_do(self, label_name)?;
+                stmt_do(self, &labels)?;
             }
             TokenKind::FOR => {
-                stmt_for(self, label_name)?;
+                stmt_for(self, &labels)?;
             }
             t @ (TokenKind::BREAK | TokenKind::CONTINUE) => {
                 self.next_token()?;
@@ -332,7 +350,7 @@ fn is_let(s: &mut JSParseState, decl_mask: i32) -> Result<bool, i32> {
     })
 }
 
-fn stmt_do(s: &mut JSParseState, label_name: Atom) -> Result<(), i32> {
+fn stmt_do(s: &mut JSParseState, labels: &[Atom]) -> Result<(), i32> {
     let (label_cont, label_break, label1) = {
         let fd = s.cur_func_mut();
         (
@@ -343,10 +361,9 @@ fn stmt_do(s: &mut JSParseState, label_name: Atom) -> Result<(), i32> {
     };
 
     let mut break_entry = BlockEnv {
-        label_name,
         label_break,
         label_cont,
-        ..Default::default()
+        ..BlockEnv::from_labels(labels)
     };
     s.cur_func_mut().push_break_entry(&mut break_entry);
 
@@ -371,7 +388,7 @@ fn stmt_do(s: &mut JSParseState, label_name: Atom) -> Result<(), i32> {
     Ok(())
 }
 
-fn stmt_for(s: &mut JSParseState, label_name: Atom) -> Result<(), i32> {
+fn stmt_for(s: &mut JSParseState, labels: &[Atom]) -> Result<(), i32> {
     s.next_token()?;
     s.set_eval_ret_undefined();
 
@@ -396,7 +413,7 @@ fn stmt_for(s: &mut JSParseState, label_name: Atom) -> Result<(), i32> {
 
     if (bits & SKIP_HAS_SEMI) == 0 {
         // parse for/in or for/of
-        return parse_for_in_of(s, label_name, is_async);
+        return parse_for_in_of(s, labels, is_async);
     }
 
     let block_scope_level = s.cur_func().scope_level;
@@ -435,13 +452,15 @@ fn stmt_for(s: &mut JSParseState, label_name: Atom) -> Result<(), i32> {
                 fd.add_label()? as i32,
             )
         };
+        // continue target: sits after the body's per-iteration scope close so a
+        // fresh environment is created each iteration (see below).
+        let label_cont2 = s.cur_func_mut().add_label()? as i32;
 
         // push break entry: be is allocated on stack
         let mut break_entry = BlockEnv {
-            label_name,
             label_break,
-            label_cont,
-            ..Default::default()
+            label_cont: label_cont2,
+            ..BlockEnv::from_labels(labels)
         };
         s.cur_func_mut().push_break_entry(&mut break_entry);
 
@@ -458,12 +477,9 @@ fn stmt_for(s: &mut JSParseState, label_name: Atom) -> Result<(), i32> {
         s.parse_expect(TokenKind::Char(';'))?;
 
         let pos_cont = if s.token.kind == TokenKind::Char(')') {
-            // no end expression
+            // no end expression: the increment slot is the test label, but
+            // `continue` still goes through label_cont2 (scope close) first.
             label_cont = label_test;
-            #[allow(unused_assignments)]
-            {
-                break_entry.label_cont = label_cont;
-            }
             0
         } else {
             // skip the end expression
@@ -488,12 +504,28 @@ fn stmt_for(s: &mut JSParseState, label_name: Atom) -> Result<(), i32> {
         s.emit_label(label_body);
         s.parse_statement()?;
 
-        // close the closures before the next iteration
-        // XXX: check continue case
+        // `continue` targets this label (right after the body), so the
+        // per-iteration scope close below runs on the continue path too instead
+        // of being skipped (which left closures sharing one binding). Emitting
+        // the label first resets the dead-code state so the close is not
+        // discarded when the body ended in `continue`.
+        s.emit_label(label_cont2);
+
+        // close the closures before the next iteration: this runs both when the
+        // body falls through and when it `continue`s, so a per-iteration lexical
+        // environment is re-created on every iteration (ForBodyEvaluation).
         let scope_level = s.cur_func().scope_level;
         s.close_scopes(scope_level, block_scope_level);
 
-        if OPTIMIZE && label_test != label_body && label_cont != label_test {
+        // The increment-relocation optimization below assumes the body falls
+        // straight into the increment code. With a separate continue target
+        // (label_cont2, after the scope close) the fallthrough must jump to the
+        // increment explicitly, so skip the relocation in that case.
+        if OPTIMIZE
+            && label_cont2 == label_cont
+            && label_test != label_body
+            && label_cont != label_test
+        {
             // move the increment code here
             let bc = &mut s.cur_func_mut().byte_code;
             let chunk_size = pos_body - pos_cont;
@@ -527,16 +559,15 @@ fn stmt_for(s: &mut JSParseState, label_name: Atom) -> Result<(), i32> {
     })
 }
 
-fn stmt_while(s: &mut JSParseState, label_name: Atom) -> Result<(), i32> {
+fn stmt_while(s: &mut JSParseState, labels: &[Atom]) -> Result<(), i32> {
     let (label_cont, label_break) = {
         let fd = s.cur_func_mut();
         (fd.add_label()? as i32, fd.add_label()? as i32)
     };
     let mut break_entry = BlockEnv {
-        label_name,
         label_break,
         label_cont,
-        ..Default::default()
+        ..BlockEnv::from_labels(labels)
     };
     s.cur_func_mut().push_break_entry(&mut break_entry);
 
@@ -895,7 +926,7 @@ fn stmt_ident(s: &mut JSParseState, decl_mask: i32) -> Result<TodoState, i32> {
 
 // XXX: handle IteratorClose when exiting the loop before the
 // enumeration is done
-fn parse_for_in_of(s: &mut JSParseState, label_name: Atom, is_async: bool) -> Result<(), i32> {
+fn parse_for_in_of(s: &mut JSParseState, labels: &[Atom], is_async: bool) -> Result<(), i32> {
     // save current scope label
     let block_scope_level = s.cur_func().scope_level;
 
@@ -917,11 +948,10 @@ fn parse_for_in_of(s: &mut JSParseState, label_name: Atom, is_async: bool) -> Re
         // local for_in scope starts here so individual elements
         // can be closed in statement.
         let mut break_entry = BlockEnv {
-            label_name,
             label_break,
             label_cont,
             drop_count: 1,
-            ..Default::default()
+            ..BlockEnv::from_labels(labels)
         };
         s.cur_func_mut().push_break_entry(&mut break_entry);
         #[allow(unused_assignments)]
