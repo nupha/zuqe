@@ -8,7 +8,7 @@
 
 ```toml
 [dependencies]
-zuqe = "0.12"          # use the version in Cargo.toml
+zuqe = "0.13"          # use the version in Cargo.toml
 tokio = { version = "1", features = ["full"] } # async hosts only
 ```
 
@@ -22,12 +22,13 @@ single switch. Every feature is listed, including the default ones.
 | `big_int` | on | `BigInt` support, including `BigInt` literals and operators. |
 | `all_unicode` | on | Full Unicode identifier rules and normalization (`unicode-id-start`, `unicode-normalization`). |
 | `async_support` | on | Async `eval_wait`, `Runtime::run_async()`, and the Promise/Future bridge. Adds `futures-util`. |
-| `crossbeam_channel` | off | Use `crossbeam::channel` instead of `std::sync::mpsc` for host channels. |
+| `crossbeam_channel` | off | Channel support. On: re-exports `crossbeam_channel` as `zuqe::channel`, wake-capable `WakeSender`/`WakeReceiver`, `make_channel`/`make_local_channel`, and the channel-based Promise constructors. Off: the channel API is not compiled; use result slots or polling jobs. |
 | `serde_json_support` | off | Convert between `JSValue` and `serde_json::Value`. |
 | `zapi` | off | Load zapi cdylib extensions. Adds `zuqe_zapi` and `libloading`. Authoring one is the zapi crate's topic: see `zuqe-zapi/skills/SKILL.md`. |
 | `quantum_poll` | off | Allow a fallback periodic poll cap on event-loop park (`use_quantum_poll`). Normally not needed. |
 | `persistent` | off | Serialize and deserialize bytecode and JS values (`ZQBC` format). Used by `zjs` `dumpValue`/`restoreValue`. |
 | `child_runtime` | off | Create child runtimes driven by a parent runtime event loop. |
+| `import_meta_compat` | off | Node/Bun compat on `import.meta`: `filename`, `dirname`, and `resolve(specifier)` (ECMAScript defines only `url`). Opt-in, never in `default`; a non-`file:` module leaves `filename`/`dirname` `undefined`. See [Modules](native-module.md). |
 | `builtin_proxy` | on | `Proxy` support. |
 | `builtin_atomic` | on | `Atomics` support. |
 | `builtin_mapset` | on | `Map`, `Set`, `WeakMap`, and `WeakSet`. |
@@ -234,6 +235,18 @@ a polling job is waiting on time (a timer) it reports a deadline with
 install `RuntimeImpl::set_deadline_waker(...)` so that deadline actually wakes
 the parked loop. External work wakes via `WakeHandle::wake()`. See
 [Event Loop, Park, and Deadlines](event-loop.md).
+
+## 7.2 Preempt: execution budget and deadlines
+
+A tight JS loop never returns to the event loop, so a park deadline cannot
+interrupt running bytecode. `RuntimeImpl::set_preempt(fuel, handler)` installs a
+cooperative budget checked at VM safepoints and back edges: when fuel is
+exhausted the handler runs; returning `true` aborts the current run at the
+safepoint (a runtime interrupt that bypasses JS `catch`), while `false` refills
+fuel and continues. `fuel == 0` or `unset_preempt()` disables it. This is
+distinct from runtime termination (`interrupt` / `take_interrupt`) and from
+park/deadline wake (`wake_handle` / `set_deadline_waker`). See
+[Preempt](preempt.md).
 
 ## 8. Module loading hooks
 

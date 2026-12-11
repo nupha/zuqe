@@ -92,7 +92,7 @@ Add `zuqe` to your dependencies in `Cargo.toml`:
 
 ```toml
 [dependencies]
-zuqe = "0.12.0"
+zuqe = "0.13.0"
 tokio = { version = "1", features = ["full"] } # for the async entry point below
 ```
 

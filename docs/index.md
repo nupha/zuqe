@@ -19,7 +19,10 @@ rules for host code. Start here when writing Rust code against `zuqe`.
 | Native functions | [Native Function Binding](../skills/references/native-function.md) |
 | Native classes | [Native Classes](../skills/references/native-class.md) |
 | ESM loading and native modules | [Modules: ESM Loading and Native Modules](../skills/references/native-module.md) |
+| Native strings: flat vs rope, streaming reads | [Native Strings: Flat, Ropes, and Streaming Reads](../skills/references/strings.md) |
 | Promise and Rust Future | [Promise and Rust Future Bridge](../skills/references/promise.md) |
+| Event loop, park, deadlines, wake | [Event Loop, Park, and Deadlines](../skills/references/event-loop.md) |
+| Cooperative bytecode preempt | [Preempt](../skills/references/preempt.md) |
 | Tiered JIT usage | [Tiered JIT Usage](../skills/references/jit.md) |
 | zapi `cdylib` extensions | `zuqe-zapi/skills/SKILL.md` — the zapi crate's guide; authoring needs only `zuqe_zapi` |
 | GC rules (the only rule source) | [GC Safety Rules](../skills/references/gc-safety.md) |

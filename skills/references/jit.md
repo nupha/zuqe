@@ -8,7 +8,7 @@
 
 ```toml
 [dependencies]
-zuqe = { version = "0.12", features = ["jit"] } # jit is off by default
+zuqe = { version = "0.13", features = ["jit"] } # jit is off by default
 ```
 
 - `jit` compiles **already parsed bytecode**. It does not touch the parser,

@@ -106,9 +106,12 @@
       `compile_module` gets the correct URL.
 - [ ] Promise channel/slot `convert` runs on the JS thread. Cross-thread data is
       plain Rust data with no GC handles.
-- [ ] Unobserved Promises use a `*_while_observed` variant when they must **not**
-      keep the process alive; the plain variants keep the loop parked while the
-      job waits.
+- [ ] Promise liveness is set with the `keep_alive: PromiseKeepAlive` argument.
+      Use `PromiseKeepAlive::WhileObserved` when an unobserved Promise must
+      **not** keep the process alive: the waiting job returns `Continue` until
+      `await`/`.then()` attaches a reaction. Use `PromiseKeepAlive::Always` to
+      keep the loop parked (`Block`) while the job waits. See
+      [Promise and Rust Future Bridge](promise.md).
 
 ### B. Native function binding
 
