@@ -1104,8 +1104,8 @@ mod tests {
     #[test]
     fn surrogate_pair_merges_across_leaves() {
         with_ctx(|cx| {
-            let hi = vec![0xD800u16; 4];
-            let lo = vec![0xDC00u16; 4];
+            let hi = [0xD800u16; 4];
+            let lo = [0xDC00u16; 4];
             let rope = build_rope(cx, &[&hi[..], &lo[..]]);
             let chars: Vec<(usize, CharCode)> = rope.iter_chars().collect();
 
@@ -1145,9 +1145,9 @@ mod tests {
     #[test]
     fn empty_leaves_are_harmless() {
         with_ctx(|cx| {
-            let a = vec![b'x' as u16; 3];
+            let a = [b'x' as u16; 3];
             let empty: Vec<u16> = Vec::new();
-            let b = vec![0x4E2Du16; 2];
+            let b = [0x4E2Du16; 2];
             let rope = build_rope(cx, &[&empty[..], &a[..], &empty[..], &b[..]]);
             check_matches_flat(rope, cx);
         });

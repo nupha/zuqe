@@ -1272,14 +1272,7 @@ const fn zapi_keep_alive(v: i32) -> crate::builtins::promise::PromiseKeepAlive {
     }
 }
 
-unsafe extern "C" fn zapi_result_slot_new(env: ZqRawCtx) -> *mut ZqResultSlotS {
-    let ctx = unsafe { ctx_from_env(env) };
-    let h = Box::new(ZapiResultSlotHandle {
-        slot: crate::builtins::promise::PromiseResultSlot::new(ctx),
-    });
-    Box::into_raw(h) as *mut ZqResultSlotS
-}
-
+/// New producer handle (incremented refcount).
 unsafe extern "C" fn zapi_result_slot_clone(slot: *mut ZqResultSlotS) -> *mut ZqResultSlotS {
     if slot.is_null() {
         return std::ptr::null_mut();
@@ -1321,26 +1314,6 @@ unsafe extern "C" fn zapi_result_slot_drop(slot: *mut ZqResultSlotS) {
     }
 }
 
-/// Take a committed payload for a self-driving consumer (async iterator).
-///
-/// `ZQ_SLOT_ABANDONED` is reported when the slot is empty and every committer
-/// is gone, so nothing can ever arrive: the consumer must stop instead of
-/// polling forever.
-unsafe extern "C" fn zapi_result_slot_take(slot: *mut ZqResultSlotS, out: *mut *mut c_void) -> i32 {
-    if slot.is_null() {
-        return zuqe_zapi::ffi::ZQ_SLOT_ABANDONED;
-    }
-    let h = unsafe { &*(slot as *const ZapiResultSlotHandle) };
-    if let Some(mut payload) = h.slot.try_take() {
-        unsafe { *out = payload.take_ptr() };
-        return zuqe_zapi::ffi::ZQ_SLOT_VALUE;
-    }
-    if h.slot.committers_gone() {
-        return zuqe_zapi::ffi::ZQ_SLOT_ABANDONED;
-    }
-    zuqe_zapi::ffi::ZQ_SLOT_EMPTY
-}
-
 struct ZapiConvertData {
     convert: ZqPromiseConvertFn,
     drop_convert_data: ZqDropFn,
@@ -1353,25 +1326,31 @@ impl Drop for ZapiConvertData {
     }
 }
 
-unsafe extern "C" fn zapi_create_promise_with_result(
+/// Create the Promise and the result slot it settles in one step.
+///
+/// The slot is bound to this loop and shared by the engine's job (consumer
+/// half) and the handle written to `out_slot` (producer half). On failure the
+/// out slot stays null and everything, including `convert_data`, is released.
+unsafe extern "C" fn zapi_create_promise_with_result_slot(
     env: ZqRawCtx,
     keep_alive: i32,
-    slot: *mut ZqResultSlotS,
     convert: ZqPromiseConvertFn,
     drop_convert_data: ZqDropFn,
     convert_data: *mut c_void,
     roots: *const ZqRawValue,
     roots_len: usize,
+    out_slot: *mut *mut ZqResultSlotS,
 ) -> ZqRawValue {
     let ctx = unsafe { ctx_from_env(env) };
-    if slot.is_null() {
-        let _ = ctx.throw_internal_error("result slot is null");
+    if out_slot.is_null() {
+        let _ = ctx.throw_internal_error("result slot out pointer is null");
         unsafe { drop_convert_data(convert_data) };
         return ZQ_API_TABLE.const_values[zuqe_zapi::ffi::ZQ_CONST_VALUE_SLOT_EXCEPTION];
     }
-    // Borrow the slot; caller retains ownership of the handle.
-    let h = unsafe { &*(slot as *const ZapiResultSlotHandle) };
-    let slot_clone = h.slot.clone();
+    // The caller only ever owns a handle from a successful call.
+    unsafe { *out_slot = std::ptr::null_mut() };
+
+    let slot = crate::builtins::promise::PromiseResultSlot::new(ctx);
     let conv = ZapiConvertData {
         convert,
         drop_convert_data,
@@ -1388,9 +1367,9 @@ unsafe extern "C" fn zapi_create_promise_with_result(
             .collect()
     };
 
-    match crate::builtins::promise::Promise::create_with_result_slot_inner(
+    match Promise::create_with_result_slot_inner(
         ctx,
-        slot_clone,
+        slot.clone(),
         zapi_keep_alive(keep_alive),
         roots,
         move |cx, mut payload: ZapiSlotPayload| {
@@ -1408,8 +1387,15 @@ unsafe extern "C" fn zapi_create_promise_with_result(
             Ok(JSValue(raw, std::marker::PhantomData))
         },
     ) {
-        Ok(p) => JSValue::from(p).0,
-        Err(_) => ZQ_API_TABLE.const_values[zuqe_zapi::ffi::ZQ_CONST_VALUE_SLOT_EXCEPTION],
+        Ok(p) => {
+            let handle = Box::new(ZapiResultSlotHandle { slot });
+            unsafe { *out_slot = Box::into_raw(handle) as *mut ZqResultSlotS };
+            JSValue::from(p).0
+        }
+        Err(_) => {
+            drop(slot);
+            ZQ_API_TABLE.const_values[zuqe_zapi::ffi::ZQ_CONST_VALUE_SLOT_EXCEPTION]
+        }
     }
 }
 
@@ -2441,24 +2427,42 @@ pub(crate) fn new_zapi() -> Box<ZqApi> {
             v
         },
 
-        // ── value constructors ──
-        new_number: zapi_new_number,
-        new_string: zapi_new_string,
-        new_symbol: zapi_new_symbol,
-        new_object: zapi_new_object,
-        new_object_with_proto: zapi_new_object_with_proto,
-        new_array: zapi_new_array,
+        // ── runtime identity ──
+        get_runtime: zapi_get_runtime,
 
         // ── value query / conversion ──
         get_type_of: zapi_get_type_of,
         is_array: zapi_is_array,
         is_callable: zapi_is_callable,
         is_constructor: zapi_is_constructor,
+        is_strictly_equal: zapi_value_strict_equal,
+        instanceof: zapi_is_instance_of,
         to_boolean: zapi_value_to_bool,
+        to_int32: zapi_value_to_int32,
         to_int64: zapi_value_to_int64,
         to_number: zapi_value_to_float64,
         to_string: zapi_value_to_string,
-        read_string_utf8: zapi_read_string_utf8,
+
+        // ── value constructors ──
+        new_number: zapi_new_number,
+        new_string: zapi_new_string,
+        new_symbol: zapi_new_symbol,
+        new_bigint_i64: zapi_new_bigint_i64,
+        new_bigint_u64: zapi_new_bigint_u64,
+        new_object: zapi_new_object,
+        new_object_with_proto: zapi_new_object_with_proto,
+        new_array: zapi_new_array,
+        new_builtin_function: zapi_new_builtin_function,
+        new_error: zapi_new_error,
+
+        // ── exception ──
+        throw: zapi_throw,
+        take_exception: zapi_take_exception,
+        exception: zapi_exception,
+
+        // ── global object ──
+        get_global_str: zapi_get_global_str,
+        set_global_str: zapi_set_global_str,
 
         // ── property access (raw value key: String | Symbol) ──
         get_property: zapi_get_property,
@@ -2478,86 +2482,61 @@ pub(crate) fn new_zapi() -> Box<ZqApi> {
         define_accessor: zapi_define_accessor,
         define_accessor_str: zapi_define_accessor_str,
 
-        // ── array-like length ──
-        get_length: zapi_get_length,
-
         // ── own property introspection ──
         get_own_property_descriptor: zapi_get_own_property_descriptor,
         get_own_property_descriptor_str: zapi_get_own_property_descriptor_str,
         get_own_property_names: zapi_get_own_property_names,
+        get_length: zapi_get_length,
 
         // ── function call ──
         call: zapi_call_function,
         construct: zapi_call_constructor,
+
+        // ── call conveniences ──
         invoke: zapi_invoke,
         invoke_str: zapi_invoke_str,
 
-        // ── global object ──
-        get_global_str: zapi_get_global_str,
-        set_global_str: zapi_set_global_str,
-
-        // ── native object / class ──
-        register_class: zapi_register_class,
-        class_prototype: zapi_class_prototype,
-        class_install_prototype_members: zapi_class_install_prototype_members,
-        new_instance: zapi_new_instance,
-        get_object_payload: zapi_get_object_payload,
-        take_object_payload: zapi_take_object_payload,
-        new_builtin_function: zapi_new_builtin_function,
-
-        // ── job queue ──
-        add_job: zapi_add_job,
-
-        // ── GC ──
-        gc_mark: zapi_gc_mark,
-        gc_set_trace_func: zapi_gc_set_trace_func,
-
-        // ── exception ──
-        throw: zapi_throw,
-        take_exception: zapi_take_exception,
-        exception: zapi_exception,
-
-        // ── event-loop wake ──
-        new_waker: zapi_new_waker,
-        wake: zapi_waker_wake,
-        drop_waker: zapi_drop_waker,
-
-        // ── numeric conversion (ToInt32) ──
-        to_int32: zapi_value_to_int32,
-        is_strictly_equal: zapi_value_strict_equal,
-
-        // ── instanceof ──
-        instanceof: zapi_is_instance_of,
-        instanceof_class: zapi_is_instance_of_class,
-
-        // ── error object creation ──
-        new_error: zapi_new_error,
-
-        // ── BigInt construction ──
-        new_bigint_i64: zapi_new_bigint_i64,
-        new_bigint_u64: zapi_new_bigint_u64,
+        // ── string / binary buffer data ──
+        read_string_utf8: zapi_read_string_utf8,
 
         // ── binary buffers ──
         new_buf_from_bytes: zapi_new_buf_from_bytes,
         get_buf_type: zapi_get_buf_type,
         read_buf_bytes: zapi_buf_read_bytes,
 
-        // ── runtime identity ──
-        get_runtime: zapi_get_runtime,
+        // ── native class ──
+        register_class: zapi_register_class,
+        class_prototype: zapi_class_prototype,
+        class_install_prototype_members: zapi_class_install_prototype_members,
+        new_instance: zapi_new_instance,
+        instanceof_class: zapi_is_instance_of_class,
+        get_object_payload: zapi_get_object_payload,
+        take_object_payload: zapi_take_object_payload,
 
-        new_async_iterator: zapi_new_async_iterator,
+        // ── GC ──
+        gc_mark: zapi_gc_mark,
+        gc_set_trace_func: zapi_gc_set_trace_func,
 
-        // ── promise result slot (single source of truth) ──
-        result_slot_new: zapi_result_slot_new,
+        // ── event loop: job queue ──
+        add_job: zapi_add_job,
+        set_poll_hint: zapi_set_poll_hint,
+
+        // ── event loop: wake ──
+        new_waker: zapi_new_waker,
+        wake: zapi_waker_wake,
+        drop_waker: zapi_drop_waker,
+
+        // ── event loop: result slot ──
         result_slot_clone: zapi_result_slot_clone,
         result_slot_commit: zapi_result_slot_commit,
         result_slot_drop: zapi_result_slot_drop,
-        result_slot_take: zapi_result_slot_take,
-        create_promise_with_job: zapi_create_promise_with_job,
-        create_promise_with_result: zapi_create_promise_with_result,
 
-        // ── event-loop poll hint ──
-        set_poll_hint: zapi_set_poll_hint,
+        // ── event loop: promises ──
+        create_promise_with_job: zapi_create_promise_with_job,
+        create_promise_with_result_slot: zapi_create_promise_with_result_slot,
+
+        // ── event loop: async iterator ──
+        new_async_iterator: zapi_new_async_iterator,
     })
 }
 
@@ -3577,6 +3556,92 @@ mod promise_job_poll_tests {
             1,
             "the poll state was released more than once"
         );
+        Ok(())
+    }
+}
+
+/// The host creates the result slot together with the Promise and hands the
+/// producer handle back through the out slot. A commit through that handle must
+/// settle the Promise, and the convert callback owns the committed payload.
+#[cfg(test)]
+mod promise_result_slot_tests {
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use zuqe_zapi::ffi::{ZQ_CONST_VALUE_SLOT_EXCEPTION, ZQ_PROMISE_KEEPALIVE_ALWAYS};
+
+    use crate::builtins::promise::{Promise, PromiseState};
+    use crate::{JSValue, Runtime, ScopedContext, TickStatus};
+
+    use super::{
+        ZQ_API_TABLE, ZqRawCtx, ZqRawValue, ZqResultSlotS, zapi_create_promise_with_result_slot,
+        zapi_result_slot_commit, zapi_result_slot_drop,
+    };
+
+    static CONVERT_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn convert_i32(
+        _env: ZqRawCtx,
+        _data: *mut c_void,
+        payload: *mut c_void,
+    ) -> ZqRawValue {
+        CONVERT_CALLS.fetch_add(1, Ordering::SeqCst);
+        let v = unsafe { *Box::from_raw(payload as *mut i32) };
+        JSValue::from(v).0
+    }
+
+    unsafe extern "C" fn drop_convert(_data: *mut c_void) {}
+
+    #[test]
+    fn zapi_create_promise_with_result_slot_returns_producer_handle() -> Result<(), i32> {
+        CONVERT_CALLS.store(0, Ordering::SeqCst);
+
+        let mut rt = Runtime::create()?;
+        let mut ctx = rt.create_context(ScopedContext::ECMA_CONTEXT_SETUP)?;
+
+        let (promise, slot) = ctx.with_root_scope(|mut cx| {
+            let env = &mut cx as *mut ScopedContext as ZqRawCtx;
+            let mut out_slot: *mut ZqResultSlotS = std::ptr::null_mut();
+            let raw = unsafe {
+                zapi_create_promise_with_result_slot(
+                    env,
+                    ZQ_PROMISE_KEEPALIVE_ALWAYS,
+                    convert_i32,
+                    drop_convert,
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    0,
+                    &mut out_slot,
+                )
+            };
+            assert_ne!(
+                raw,
+                ZQ_API_TABLE.const_values[ZQ_CONST_VALUE_SLOT_EXCEPTION]
+            );
+            assert!(
+                !out_slot.is_null(),
+                "success must return the producer handle"
+            );
+            let promise =
+                Promise::try_from(JSValue(raw, std::marker::PhantomData)).map_err(|_| -1)?;
+            Ok::<_, i32>((promise, out_slot))
+        })?;
+
+        // Producer side: commit, then release the handle. The convert callback
+        // takes ownership of the payload, so no drop hook is needed.
+        let payload = Box::into_raw(Box::new(7_i32)).cast::<c_void>();
+        assert_eq!(
+            unsafe { zapi_result_slot_commit(slot, payload, None) },
+            0,
+            "the fresh slot must accept the commit"
+        );
+        unsafe { zapi_result_slot_drop(slot) };
+
+        while matches!(rt.tick(), TickStatus::Progress) {}
+
+        assert_eq!(CONVERT_CALLS.load(Ordering::SeqCst), 1);
+        assert_eq!(promise.state(), PromiseState::Fulfilled);
+        assert_eq!(promise.result(), JSValue::from(7));
         Ok(())
     }
 }

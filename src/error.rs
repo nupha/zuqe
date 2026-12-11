@@ -540,7 +540,7 @@ impl<'c> ScopedContext<'c> {
     #[cold]
     pub(crate) fn build_backtrace_to(
         &mut self,
-        mut target: JSValue,
+        target: JSValue,
         file_line: Option<(&str, i32, u32)>, // filename, line number, column
         backtrace_flags: i32,
     ) {

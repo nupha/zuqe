@@ -40,7 +40,7 @@ impl ModuleDependency {
     }
 
     #[inline(always)]
-    pub(super) fn module(&self) -> Option<ModuleDef> {
+    pub(super) const fn module(&self) -> Option<ModuleDef> {
         self.module.get()
     }
 

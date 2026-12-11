@@ -30,6 +30,12 @@ pub struct ErrorPayload {
     stack: WriteBarrier<JSValue>,
 }
 
+impl Default for ErrorPayload {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ErrorPayload {
     #[inline]
     pub const fn new() -> Self {
@@ -39,15 +45,15 @@ impl ErrorPayload {
     }
 
     /// Current stack value (copy; `UNDEFINED` when none).
-    #[inline]
-    pub fn stack(&self) -> JSValue {
+    #[inline(always)]
+    pub const fn stack(&self) -> JSValue {
         self.stack.get()
     }
 
     /// Store the stack trace and bind the resulting edge to `owner`.
     ///
     /// Single write path for `stack`; `owner` is the Error node itself.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn set_stack(&mut self, ctx: &ScopedContext, owner: NonNull<GcHead>, v: JSValue) {
         self.stack.set_node(ctx, owner, v);
     }

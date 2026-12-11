@@ -7,23 +7,28 @@ use gc_lite::{GcNode, GcRef, GcTrace, GcTraceCtx};
 use url::Url;
 
 use crate::{
-    Callback, JS_CLASS_BYTECODE_FUNCTION, WriteBarrier, WriteBarrierVec,
+    JS_CLASS_BYTECODE_FUNCTION, WriteBarrier, WriteBarrierVec,
     atom::Atom,
     builtins::promise::Promise,
     class::ClassExoticMethods,
     context::{ContextImpl, ScopedContext},
-    error::JSResult,
     function::{
-        BFuncPayload, CallContext, DEFINE_GLOBAL_LEX_VAR, FieldDef, FunctionDef, JSVarKindEnum,
-        NativeFunction, VarRef, prop_str_to_atom,
+        BFuncPayload, DEFINE_GLOBAL_LEX_VAR, FieldDef, FunctionDef, JSVarKindEnum, VarRef,
+        prop_str_to_atom,
     },
     gcref_wrapper,
-    module::{
-        ExportEntry, ExportType, ImportEntry, JSModuleStatus, ModuleDependency, url_to_abspath,
-    },
+    module::{ExportEntry, ExportType, ImportEntry, JSModuleStatus, ModuleDependency},
     object::{JS_PROP_C_W_E, JS_PROP_WRITABLE, Object, PayloadPtr},
     runtime::RuntimeImpl,
     value::JSValue,
+};
+
+#[cfg(feature = "import_meta_compat")]
+use crate::{
+    Callback,
+    error::JSResult,
+    function::{CallContext, NativeFunction},
+    module::url_to_abspath,
 };
 
 pub type ModuleNormalizeFn =
@@ -197,17 +202,17 @@ impl ModuleDefImpl {
 
     /// Get the cached evaluation error. `None` means the module has no error.
     #[inline(always)]
-    pub(crate) fn get_eval_error(&self) -> Option<JSValue> {
+    pub(crate) const fn get_eval_error(&self) -> Option<JSValue> {
         self.eval_error.get()
     }
 
     #[inline(always)]
-    pub(crate) fn promise(&self) -> Option<Promise> {
+    pub(crate) const fn promise(&self) -> Option<Promise> {
         self.promise.get()
     }
 
     #[inline(always)]
-    pub(crate) fn resolving_func(&self, i: usize) -> JSValue {
+    pub(crate) const fn resolving_func(&self, i: usize) -> JSValue {
         self.resolving_funcs[i].get()
     }
 
@@ -226,7 +231,7 @@ impl ModuleDefImpl {
     }
 
     #[inline]
-    pub(crate) fn take_stack_prev(&mut self) -> Option<ModuleDef> {
+    pub(crate) const fn take_stack_prev(&mut self) -> Option<ModuleDef> {
         self.stack_prev.take()
     }
 
@@ -236,7 +241,7 @@ impl ModuleDefImpl {
     }
 
     #[inline(always)]
-    pub(crate) fn cycle_root(&self) -> Option<ModuleDef> {
+    pub(crate) const fn cycle_root(&self) -> Option<ModuleDef> {
         self.cycle_root.get()
     }
 
@@ -265,7 +270,7 @@ impl ModuleDefImpl {
     }
 
     #[inline(always)]
-    pub(crate) fn module_ns(&self) -> Option<Object> {
+    pub(crate) const fn module_ns(&self) -> Option<Object> {
         self.module_ns.get()
     }
 
@@ -275,7 +280,7 @@ impl ModuleDefImpl {
     }
 
     #[inline(always)]
-    pub(crate) fn has_meta_obj(&self) -> bool {
+    pub(crate) const fn has_meta_obj(&self) -> bool {
         self.meta_obj.get().is_some()
     }
 
@@ -285,7 +290,7 @@ impl ModuleDefImpl {
     }
 
     #[inline(always)]
-    pub(crate) fn bytecode(&self) -> JSValue {
+    pub(crate) const fn bytecode(&self) -> JSValue {
         self.bytecode.get()
     }
 
@@ -295,7 +300,7 @@ impl ModuleDefImpl {
     }
 
     #[inline(always)]
-    pub(crate) fn attributes(&self) -> JSValue {
+    pub(crate) const fn attributes(&self) -> JSValue {
         self.attributes.get()
     }
 

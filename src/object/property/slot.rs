@@ -98,7 +98,7 @@ impl ObjectImpl {
     /// reads through `prop_view`, so a mutation that forgot to refresh the
     /// mirror would be a wild read in the JIT. Compiled out without the
     /// `jit` feature — there is no mirror there to go stale.
-    #[cfg(feature = "jit")]
+    #[cfg(all(feature = "jit", debug_assertions))]
     #[inline(always)]
     fn debug_assert_prop_view_synced(&self) {
         debug_assert_eq!(
@@ -108,16 +108,14 @@ impl ObjectImpl {
         );
     }
 
-    #[cfg(not(feature = "jit"))]
-    #[inline(always)]
-    fn debug_assert_prop_view_synced(&self) {}
-
     /// get property slot at `idx`.
     /// in case idx is out of range, behaviour is undefined
     #[inline(always)]
     pub(crate) fn prop_slot(&self, idx: usize) -> &JSProperty {
         debug_assert!(idx < self.prop_values.len());
+        #[cfg(all(feature = "jit", debug_assertions))]
         self.debug_assert_prop_view_synced();
+
         self.prop_values.get(idx)
     }
 
@@ -126,7 +124,9 @@ impl ObjectImpl {
     #[inline(always)]
     pub(crate) fn prop_slot_mut(&mut self, idx: usize) -> &mut JSProperty {
         debug_assert!(idx < self.prop_values.len());
+        #[cfg(all(feature = "jit", debug_assertions))]
         self.debug_assert_prop_view_synced();
+
         self.prop_values.get_mut(idx)
     }
 
@@ -134,6 +134,7 @@ impl ObjectImpl {
     #[inline(always)]
     pub(crate) fn set_prop_slot_non_gc(&mut self, idx: usize, p: JSProperty) {
         debug_assert!(idx < self.prop_values.len());
+        #[cfg(all(feature = "jit", debug_assertions))]
         self.debug_assert_prop_view_synced();
 
         #[cfg(debug_assertions)]
@@ -176,6 +177,7 @@ impl ObjectImpl {
     /// set property at slot `idx`, returns the old one
     pub(crate) fn replace_prop_slot(&mut self, idx: usize, p: JSProperty) -> JSProperty {
         debug_assert!(idx < self.prop_values.len());
+        #[cfg(all(feature = "jit", debug_assertions))]
         self.debug_assert_prop_view_synced();
 
         // SAFETY: same contract as `prop_slot` — `idx` is in bounds
@@ -190,10 +192,10 @@ impl ObjectImpl {
     /// set property at slot `idx`
     pub(crate) fn set_prop_slot(&mut self, idx: usize, p: JSProperty) {
         debug_assert!(idx < self.prop_values.len());
+        #[cfg(all(feature = "jit", debug_assertions))]
         self.debug_assert_prop_view_synced();
 
         *self.prop_values.get_mut(idx) = p;
-
         self.bind_prop_slot(idx);
     }
 

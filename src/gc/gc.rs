@@ -515,9 +515,12 @@ impl RuntimeImpl {
         self.prune_zapi_instances();
         self.gc_minor_count += 1;
         self.gc_minor_freed = self.gc_minor_freed.saturating_add(freed);
-        self.gc_time_ns = self
-            .gc_time_ns
-            .saturating_add(started.elapsed().as_nanos() as u64);
+        #[cfg(debug_assertions)]
+        {
+            self.gc_time_ns = self
+                .gc_time_ns
+                .saturating_add(started.elapsed().as_nanos() as u64);
+        }
 
         log::trace!("[minor] free {freed} bytes");
         freed

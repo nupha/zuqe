@@ -218,7 +218,7 @@ impl<T> WriteBarrierVec<T> {
     }
 
     #[inline(always)]
-    pub fn capacity(&self) -> usize {
+    pub const fn capacity(&self) -> usize {
         self.inner.capacity()
     }
 
@@ -409,7 +409,7 @@ impl<K: GcTrace, V: GcTrace> GcTrace for WriteBarrierMap<K, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{NativeObject, Object, Runtime};
+    use crate::Object;
 
     /// Test payload with one slot of every guarded shape.
     #[cfg(feature = "gc_generations")]

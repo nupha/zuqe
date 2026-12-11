@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 John Ray <996351336@qq.com>
 
-//! Static audit of GC payload fields — the L2b layer of `memo/gc_bind_guard.md`.
-//!
 //! The module is a source-scanning test/tool utility, never called at runtime.
 //!
 //! The type system cannot stop someone from declaring `foo: JSValue` instead of
@@ -56,8 +54,10 @@
 //! unreachable from the root set is invisible here — this is a review-speed
 //! bump, not a compiler.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 /// GC leaf bases: the value types plus gc-lite's strong/weak handles. A bare
 /// `GcRef<T>`/`GcWeak<T>` payload field is a real (strong / weak) edge and must
@@ -2048,7 +2048,7 @@ mod tests {
             "WriteBarrierVec<JSValue> must pass"
         );
         // Non-GC field is absent from verdicts.
-        assert!(verdicts.get("HiddenPayload.plain").is_none());
+        assert!(!verdicts.contains_key("HiddenPayload.plain"));
 
         // With exemptions the specific fields become allowlisted.
         let verdicts = field_verdicts(
